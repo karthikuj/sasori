@@ -277,6 +277,15 @@ class Crawler {
             this.crawlerConfig.includeRegexes,
             this.crawlerConfig.excludeRegexes,
         );
+        // Say so the first time each robots.txt rule keeps the crawl out of a
+        // URL. Once per rule, not per request: one rule can refuse thousands.
+        this.scope.onFirstRobotsBlock = (origin, rule, url) => {
+            console.warn(chalk.yellow(
+                `[WARN] robots.txt (${origin}) Disallow: ${rule} blocked ${url}. ` +
+                'crawler.sitemap.respectRobots is on, so every URL under that rule is out of scope; ' +
+                'further blocks by it are counted in the end-of-crawl summary and the inventory.',
+            ));
+        };
         this.urlSink = new UrlSink(this.crawlerConfig.outputFile);
         this.discovery = new ActionDiscovery(
             this.crawlerConfig,
@@ -1580,6 +1589,7 @@ class Crawler {
             }
             console.log(chalk.greenBright.bold('Scan completed'));
         } finally {
+            this.logRobotsBlockSummary();
             // Close every browser however the crawl ended — completed, stopped,
             // or thrown — and delete the profiles Sasori made for them. Closing
             // is idempotent with stopCrawling()'s close.
@@ -1746,9 +1756,9 @@ class Crawler {
 
     /**
      * Reads the entry origin's robots.txt and sitemaps and returns the seed
-     * URLs they list. When `respectRobots` (the default) the robots rules are
-     * installed into scope for the whole crawl, so a disallowed URL is refused
-     * exactly as an excluded one is. Never throws: discovery failing leaves the
+     * URLs they list. Only when `respectRobots` is on (it is off by default,
+     * SCAN-260) are the robots rules installed into scope for the whole crawl,
+     * so a disallowed URL is refused exactly as an excluded one is. Never throws: discovery failing leaves the
      * crawl with the seeds it already has.
      * @param page - Page to fetch with.
      * @return Seed URLs, sorted and capped.
@@ -1756,7 +1766,11 @@ class Crawler {
     private async discoverSitemapSeeds(page: Page): Promise<string[]> {
         const settings = this.crawlerConfig.sitemap!;
         const origin = new URL(this.crawlerConfig.entryPoint).origin;
-        const respectRobots = settings.respectRobots ?? true;
+        // Off unless asked for (SCAN-260). Disallow lines exist to keep search
+        // engines out of private areas (admin, account, API), which are what a
+        // security crawl is for; obeying them by default hid every seller,
+        // account and API page of the Akasuna benchmark.
+        const respectRobots = settings.respectRobots ?? false;
         try {
             const result = await discoverSeeds(
                 (url) => this.fetchSeedResource(page, url),
@@ -1851,7 +1865,28 @@ class Crawler {
     }
 
     getInventory(): CrawlInventory {
-        return this.inventory.snapshot();
+        const inventory = this.inventory.snapshot();
+        const robotsBlocked = this.scope.robotsBlockReport();
+        // Only when something was blocked, so a crawl with respectRobots off
+        // (the default) writes the same artifact as before SCAN-260.
+        return robotsBlocked.length > 0 ? { ...inventory, robotsBlocked } : inventory;
+    }
+
+    /**
+     * Prints, once at the end of a crawl, every robots.txt rule that kept it
+     * out of URLs it found, with how many. Nothing when none did.
+     */
+    private logRobotsBlockSummary(): void {
+        const report = this.scope.robotsBlockReport();
+        if (report.length === 0) {
+            return;
+        }
+        console.warn(chalk.yellow(
+            '[WARN] robots.txt kept this crawl out of URLs it found (crawler.sitemap.respectRobots is on):',
+        ));
+        for (const block of report) {
+            console.warn(chalk.yellow(`  ${block.origin} Disallow: ${block.rule} — ${block.urls} page(s), e.g. ${block.examples[0] ?? ''}`));
+        }
     }
 
     /**

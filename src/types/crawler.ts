@@ -148,7 +148,11 @@ export interface SitemapConfig {
     maxSitemapDepth?: number;
     /** Most `<loc>` URLs read across all sitemaps (default 5000). */
     maxSitemapUrls?: number;
-    /** Honour robots.txt Allow/Disallow for the whole crawl (default true). */
+    /**
+     * Honour robots.txt Allow/Disallow for the whole crawl. Default false
+     * (SCAN-260): Disallow usually lists the admin, account and API areas a
+     * security crawl needs, and obeying it puts them out of scope.
+     */
     respectRobots?: boolean;
 }
 

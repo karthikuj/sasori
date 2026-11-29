@@ -176,4 +176,101 @@ describe('ScopeMatcher — robots.txt rules (SCAN-229)', () => {
         scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/']));
         expect(scope.matches('not a url')).toBe(true);
     });
+
+    // SCAN-260: a Disallow rule that removes a whole area must be reported, not
+    // silent. On Akasuna, `Disallow: /seller/` hid every seller page.
+    describe('reporting what robots.txt blocked', () => {
+        it('reports nothing when no rules are installed or nothing was blocked', () => {
+            const scope = new ScopeMatcher(include, []);
+            scope.matches('https://shop.test/seller/orders');
+            expect(scope.robotsBlockReport()).toEqual([]);
+
+            scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/seller/']));
+            scope.matches('https://shop.test/products');
+            expect(scope.robotsBlockReport()).toEqual([]);
+        });
+
+        it('counts each path once, ignoring the query string', () => {
+            // Next.js adds a random ?_rsc= to every client-side navigation; counted
+            // by URL, three pages became 164 on Akasuna.
+            const scope = new ScopeMatcher(include, []);
+            scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/account/']));
+
+            scope.matches('https://shop.test/account/messages?_rsc=abc');
+            scope.matches('https://shop.test/account/messages?_rsc=def');
+            scope.matches('https://shop.test/account/messages');
+
+            expect(scope.robotsBlockReport()).toEqual([
+                { origin: 'https://shop.test', rule: '/account/', urls: 1, examples: ['https://shop.test/account/messages'] },
+            ]);
+        });
+
+        it('counts distinct URLs per rule, however often each is checked', () => {
+            const scope = new ScopeMatcher(include, []);
+            scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/seller/', '/api/']));
+
+            for (let i = 0; i < 3; i++) {
+                scope.matches('https://shop.test/seller/orders');
+            }
+            scope.matches('https://shop.test/seller/payouts');
+            scope.matches('https://shop.test/api/v1/cart');
+
+            expect(scope.robotsBlockReport()).toEqual([
+                { origin: 'https://shop.test', rule: '/api/', urls: 1, examples: ['https://shop.test/api/v1/cart'] },
+                {
+                    origin: 'https://shop.test',
+                    rule: '/seller/',
+                    urls: 2,
+                    examples: ['https://shop.test/seller/orders', 'https://shop.test/seller/payouts'],
+                },
+            ]);
+        });
+
+        it('attributes a block to the rule that decided it, and never to an Allow', () => {
+            const scope = new ScopeMatcher(include, []);
+            scope.setRobotsRules('https://shop.test', compileRobotsRules(['/cart/gift'], ['/cart']));
+
+            scope.matches('https://shop.test/cart/gift/card');
+            scope.matches('https://shop.test/cart/checkout');
+
+            expect(scope.robotsBlockReport()).toEqual([
+                { origin: 'https://shop.test', rule: '/cart', urls: 1, examples: ['https://shop.test/cart/checkout'] },
+            ]);
+        });
+
+        it('does not count a URL an exclude pattern already refused', () => {
+            const scope = new ScopeMatcher(include, ['.*/logout.*']);
+            scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/logout']));
+
+            expect(scope.matches('https://shop.test/logout')).toBe(false);
+            expect(scope.robotsBlockReport()).toEqual([]);
+        });
+
+        it('calls onFirstRobotsBlock once per rule', () => {
+            const scope = new ScopeMatcher(include, []);
+            scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/seller/', '/api/']));
+            const first = jest.fn();
+            scope.onFirstRobotsBlock = first;
+
+            scope.matches('https://shop.test/seller/orders');
+            scope.matches('https://shop.test/seller/payouts');
+            scope.matches('https://shop.test/api/v1/cart');
+
+            expect(first.mock.calls).toEqual([
+                ['https://shop.test', '/seller/', 'https://shop.test/seller/orders'],
+                ['https://shop.test', '/api/', 'https://shop.test/api/v1/cart'],
+            ]);
+        });
+
+        it('keeps at most five examples, sorted', () => {
+            const scope = new ScopeMatcher(include, []);
+            scope.setRobotsRules('https://shop.test', compileRobotsRules([], ['/l/']));
+            for (const slug of ['f', 'e', 'd', 'c', 'b', 'a', 'g']) {
+                scope.matches(`https://shop.test/l/${slug}`);
+            }
+            const [block] = scope.robotsBlockReport();
+            expect(block?.urls).toBe(7);
+            expect(block?.examples).toEqual(['a', 'b', 'c', 'd', 'e'].map((x) => `https://shop.test/l/${x}`));
+        });
+    });
 });

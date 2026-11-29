@@ -9,6 +9,7 @@
 import {
     compileRobotsRules,
     discoverSeeds,
+    matchRobotsRule,
     normalizeSeedUrl,
     parseRobotsTxt,
     parseSitemapXml,
@@ -173,6 +174,24 @@ describe('robotsAllows', () => {
         const rules = compileRobotsRules([], ['/a.b(c)']);
         expect(robotsAllows(rules, '/a.b(c)/x')).toBe(false);
         expect(robotsAllows(rules, '/aXb(c)/x')).toBe(true);
+    });
+});
+
+describe('matchRobotsRule', () => {
+    // SCAN-260: the scope matcher names the rule that blocked a URL, so the
+    // lookup must return the same rule robotsAllows decides by.
+    it('returns the deciding rule, or null when none matches', () => {
+        const rules = compileRobotsRules(['/cart/gift'], ['/cart', '/seller/']);
+
+        expect(matchRobotsRule(rules, '/products')).toBeNull();
+        expect(matchRobotsRule(rules, '/seller/orders')).toMatchObject({ path: '/seller/', allow: false });
+        expect(matchRobotsRule(rules, '/cart/checkout')).toMatchObject({ path: '/cart', allow: false });
+        expect(matchRobotsRule(rules, '/cart/gift/card')).toMatchObject({ path: '/cart/gift', allow: true });
+    });
+
+    it('lets an Allow win a tie of equal length', () => {
+        const rules = compileRobotsRules(['/page'], ['/page']);
+        expect(matchRobotsRule(rules, '/page')).toMatchObject({ allow: true });
     });
 });
 

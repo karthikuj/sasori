@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Breaking
+- `crawler.sitemap.respectRobots` now defaults to `false`. With sitemap
+  discovery on, Sasori used to obey `robots.txt` `Disallow` rules for the whole
+  crawl by default, which puts the admin, account and API areas most sites
+  disallow out of scope without saying so. robots.txt is still read for its
+  `Sitemap:` lines. Set `respectRobots: true` to obey it as before. (SCAN-260)
+
+### Added
+- With `respectRobots: true`, Sasori warns the first time each `Disallow` rule
+  blocks a URL, prints a summary of blocked pages per rule at the end of the
+  crawl, and lists them under `robotsBlocked` in the inventory. (SCAN-260)
+
 ## [2.0.0] - 2026-11-24
 
 ### Breaking
