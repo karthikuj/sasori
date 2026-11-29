@@ -58,6 +58,25 @@ export interface InventoryStats {
 }
 
 /**
+ * One robots.txt `Disallow` rule that kept the crawl out of URLs it found
+ * (SCAN-260). Present only when `crawler.sitemap.respectRobots` is on, because
+ * only then does robots.txt narrow scope.
+ */
+export interface InventoryRobotsBlock {
+    /** Origin whose robots.txt declared the rule. */
+    origin: string;
+    /** The rule as written, e.g. `/seller/`. */
+    rule: string;
+    /**
+     * Distinct paths the rule refused, without query strings, so the number
+     * means pages lost (the inventory identifies endpoints the same way).
+     */
+    urls: number;
+    /** A few of them (origin plus path), sorted, so a reader can see what was lost. */
+    examples: string[];
+}
+
+/**
  * The complete artifact written at the end of a crawl.
  */
 export interface CrawlInventory {
@@ -66,4 +85,10 @@ export interface CrawlInventory {
     stats: InventoryStats;
     endpoints: InventoryEndpoint[];
     states: InventoryState[];
+    /**
+     * Robots.txt rules that blocked URLs. Omitted when none did, so a crawl
+     * with `respectRobots` off (the default) produces the same artifact as
+     * before this field existed.
+     */
+    robotsBlocked?: InventoryRobotsBlock[];
 }

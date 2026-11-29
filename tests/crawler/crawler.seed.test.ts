@@ -288,16 +288,41 @@ describe('Crawler.seedCrawl', () => {
         });
 
         it('seeds from every in-scope, allowed sitemap URL, sorted, after the entry point', async () => {
-            const { urls } = await seed(makeConfig({ sitemap: { enabled: true } }), site());
+            const { urls } = await seed(makeConfig({ sitemap: { enabled: true, respectRobots: true } }), site());
             expect(urls).toEqual([ENTRY, 'https://shop.test/about', 'https://shop.test/p/1', 'https://shop.test/p/2']);
         });
 
-        it('installs robots rules into scope for the whole crawl by default', async () => {
-            const { crawler, loads } = await seed(makeConfig({ sitemap: { enabled: true } }), site());
+        // SCAN-260: obeying robots.txt is opt-in. Disallow lines usually name
+        // the admin, account and API areas a security crawl is for.
+        it('neither filters seeds nor narrows scope by default', async () => {
+            const { urls, crawler } = await seed(makeConfig({ sitemap: { enabled: true } }), site());
+
+            expect(urls).toContain('https://shop.test/cart/9');
+            expect(crawler.inContext('https://shop.test/cart/checkout')).toBe(true);
+            expect(crawler.getInventory().robotsBlocked).toBeUndefined();
+        });
+
+        it('installs robots rules into scope for the whole crawl when respectRobots is true', async () => {
+            const { crawler, loads } = await seed(makeConfig({ sitemap: { enabled: true, respectRobots: true } }), site());
 
             expect(crawler.inContext('https://shop.test/cart/checkout')).toBe(false);
             expect(crawler.inContext('https://shop.test/p/3')).toBe(true);
             expect(loads).not.toContain('https://shop.test/cart/9');
+        });
+
+        it('warns once per blocking rule and reports the blocks in the inventory', async () => {
+            const { crawler } = await seed(makeConfig({ sitemap: { enabled: true, respectRobots: true } }), site());
+            (console.warn as jest.Mock).mockClear();
+
+            crawler.inContext('https://shop.test/cart/checkout');
+            crawler.inContext('https://shop.test/cart/checkout');
+            crawler.inContext('https://shop.test/cart/items');
+
+            const warnings = (console.warn as jest.Mock).mock.calls.map((c) => String(c[0]));
+            expect(warnings.filter((w) => w.includes('Disallow: /cart'))).toHaveLength(1);
+            expect(crawler.getInventory().robotsBlocked).toEqual([
+                expect.objectContaining({ origin: 'https://shop.test', rule: '/cart', urls: 2 }),
+            ]);
         });
 
         it('neither filters seeds nor narrows scope when respectRobots is false', async () => {
@@ -314,7 +339,7 @@ describe('Crawler.seedCrawl', () => {
 
         it('takes explicit seeds before sitemap seeds and does not load one twice', async () => {
             const { urls, loads } = await seed(makeConfig({
-                sitemap: { enabled: true },
+                sitemap: { enabled: true, respectRobots: true },
                 extraSeeds: ['https://shop.test/p/2'],
             }), site());
 
@@ -327,7 +352,7 @@ describe('Crawler.seedCrawl', () => {
         it('warns when robots.txt disallows the entry point', async () => {
             const warn = console.warn as jest.Mock;
             warn.mockClear();
-            await seed(makeConfig({ sitemap: { enabled: true } }), {
+            await seed(makeConfig({ sitemap: { enabled: true, respectRobots: true } }), {
                 [ENTRY]: {},
                 'https://shop.test/robots.txt': { body: 'User-agent: *\nDisallow: /' },
             });
@@ -342,7 +367,7 @@ describe('Crawler.seedCrawl', () => {
         });
 
         it('marks every seed as a root in the recorded crawl graph', async () => {
-            const { crawler, roots } = await seed(makeConfig({ sitemap: { enabled: true }, recordCrawlGraph: true }), site());
+            const { crawler, roots } = await seed(makeConfig({ sitemap: { enabled: true, respectRobots: true }, recordCrawlGraph: true }), site());
             const graph = crawler.getCrawlGraph()!;
             const rootIds = graph.nodes.filter((n) => n.isRoot).map((n) => n.id);
 

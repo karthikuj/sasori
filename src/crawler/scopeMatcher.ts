@@ -1,4 +1,5 @@
-import { RobotsRule, robotsAllows } from './seedDiscovery';
+import { InventoryRobotsBlock } from '../types/inventory';
+import { RobotsRule, matchRobotsRule } from './seedDiscovery';
 
 /**
  * Decides whether a URL is inside the crawl's scope.
@@ -44,6 +45,33 @@ export class ScopeMatcher {
     private readonly robotsRulesByOrigin = new Map<string, RobotsRule[]>();
 
     /**
+     * Paths each `Disallow` rule has refused, keyed by origin and rule (SCAN-260).
+     *
+     * A rule that silently removes a whole area (`Disallow: /seller/`) is the
+     * one thing an operator must hear about: on Akasuna it hid every seller,
+     * account and API page while the crawl reported success.
+     *
+     * Counted by distinct **path**, without the query string, for the same
+     * reason the inventory identifies an endpoint that way: the count should
+     * mean pages lost. Counting full URLs turned three Next.js pages into 164,
+     * one per random `?_rsc=` cache-buster. Not requests either, because one
+     * page is checked many times (navigation, request interception, action
+     * discovery). Capped per rule so a rule blocking an unbounded path space
+     * cannot grow memory without limit; past the cap a repeat cannot be told
+     * from a new path, so the count becomes an upper bound.
+     */
+    private readonly robotsBlocks = new Map<string, { origin: string; rule: string; urls: Set<string>; overflow: number }>();
+
+    /** Distinct URLs remembered per rule before only counting. */
+    private static readonly MAX_BLOCKED_URLS_PER_RULE = 1000;
+
+    /**
+     * Called the first time each rule blocks a URL, so the crawler can say so
+     * once instead of once per request.
+     */
+    onFirstRobotsBlock: ((origin: string, rule: string, url: string) => void) | null = null;
+
+    /**
      * Installs robots.txt rules for an origin, replacing any installed before.
      * A rule applies only to the origin whose robots.txt declared it, which is
      * what robots.txt means.
@@ -59,7 +87,10 @@ export class ScopeMatcher {
         }
     }
 
-    /** Whether robots.txt rules installed for the URL's origin forbid it. */
+    /**
+     * Whether robots.txt rules installed for the URL's origin forbid it. A
+     * refusal is recorded against the rule that made it.
+     */
     private isRobotsDisallowed(url: string): boolean {
         let parsed: URL;
         try {
@@ -68,7 +99,55 @@ export class ScopeMatcher {
             return false;
         }
         const rules = this.robotsRulesByOrigin.get(parsed.origin);
-        return rules !== undefined && !robotsAllows(rules, parsed.pathname + parsed.search);
+        if (rules === undefined) {
+            return false;
+        }
+        const rule = matchRobotsRule(rules, parsed.pathname + parsed.search);
+        if (!rule || rule.allow) {
+            return false;
+        }
+        this.recordRobotsBlock(parsed.origin, rule.path, parsed.origin + parsed.pathname);
+        return true;
+    }
+
+    /**
+     * @param origin - Origin whose rule refused it.
+     * @param rule - The rule's path as written.
+     * @param path - Origin plus path of the refused URL, without the query.
+     */
+    private recordRobotsBlock(origin: string, rule: string, path: string): void {
+        const key = `${origin} ${rule}`;
+        let entry = this.robotsBlocks.get(key);
+        if (!entry) {
+            entry = { origin, rule, urls: new Set(), overflow: 0 };
+            this.robotsBlocks.set(key, entry);
+            this.onFirstRobotsBlock?.(origin, rule, path);
+        }
+        if (entry.urls.has(path)) {
+            return;
+        }
+        if (entry.urls.size < ScopeMatcher.MAX_BLOCKED_URLS_PER_RULE) {
+            entry.urls.add(path);
+        } else {
+            entry.overflow += 1;
+        }
+    }
+
+    /**
+     * Every rule that blocked something, sorted by origin then rule, with the
+     * number of distinct paths it refused and a few examples. Empty when
+     * robots.txt rules are not installed or blocked nothing.
+     * @return The report, ready for the inventory.
+     */
+    robotsBlockReport(): InventoryRobotsBlock[] {
+        return [...this.robotsBlocks.values()]
+            .map((e) => ({
+                origin: e.origin,
+                rule: e.rule,
+                urls: e.urls.size + e.overflow,
+                examples: [...e.urls].sort().slice(0, 5),
+            }))
+            .sort((a, b) => (a.origin === b.origin ? cmp(a.rule, b.rule) : cmp(a.origin, b.origin)));
     }
 
     /**
@@ -137,3 +216,10 @@ export class ScopeMatcher {
 }
 
 export default ScopeMatcher;
+
+/** Locale-independent string comparison, so the report's order cannot vary by host. */
+function cmp(a: string, b: string): number {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+}

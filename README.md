@@ -273,7 +273,13 @@ Settings for how the crawl behaves.
   - **maxSitemapUrls**: the most URLs to read across all sitemaps. Default `5000`.
   - **respectRobots**: obey `robots.txt` `Allow` and `Disallow` rules for the
     whole crawl, not only for the starting URLs. A disallowed URL is treated
-    as out of scope. Default `true`.
+    as out of scope. Default `false`. Leave it off for security testing:
+    `Disallow` lines usually list the admin, account and API areas, so
+    turning this on puts exactly those out of scope. When it is on and a rule
+    blocks something, Sasori warns once per rule, prints a summary at the end
+    of the crawl, and lists each rule with the number of pages it blocked
+    under `robotsBlocked` in the inventory. robots.txt is still read for its `Sitemap:` lines either
+    way.
 - **authentication**: login settings.
   - **basicAuth**: HTTP Basic auth.
     - **enabled**: turn Basic auth on.
@@ -369,7 +375,7 @@ size. Leave this section out to log to the screen only.
       "maxSeedUrls": 100,
       "maxSitemapDepth": 3,
       "maxSitemapUrls": 5000,
-      "respectRobots": true
+      "respectRobots": false
     }
   },
   "logging": {

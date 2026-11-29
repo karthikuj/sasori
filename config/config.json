@@ -54,7 +54,7 @@
             "maxSeedUrls": 100,
             "maxSitemapDepth": 3,
             "maxSitemapUrls": 5000,
-            "respectRobots": true
+            "respectRobots": false
         }
     },
     "logging": {

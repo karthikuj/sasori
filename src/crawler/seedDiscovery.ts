@@ -187,6 +187,19 @@ export function compileRobotsRules(allow: string[], disallow: string[]): RobotsR
  * @return True when the path may be crawled.
  */
 export function robotsAllows(rules: RobotsRule[], pathAndQuery: string): boolean {
+    const best = matchRobotsRule(rules, pathAndQuery);
+    return best ? best.allow : true;
+}
+
+/**
+ * The rule that decides a path under RFC 9309, or null when none matches (and
+ * the path is allowed). Returned rather than folded into a boolean so a caller
+ * can say which rule blocked a URL (SCAN-260).
+ * @param rules - Compiled rules for the origin.
+ * @param pathAndQuery - The URL's path plus query string.
+ * @return The longest matching rule, an Allow winning a tie.
+ */
+export function matchRobotsRule(rules: RobotsRule[], pathAndQuery: string): RobotsRule | null {
     let best: RobotsRule | null = null;
     for (const rule of rules) {
         if (!rule.pattern.test(pathAndQuery)) {
@@ -200,7 +213,7 @@ export function robotsAllows(rules: RobotsRule[], pathAndQuery: string): boolean
             best = rule;
         }
     }
-    return best ? best.allow : true;
+    return best;
 }
 
 /**
