@@ -48,6 +48,7 @@
         "excludeRegexes": [
             ".*logout.*"
         ],
+        "skipKnownLinks": true,
         "extraSeeds": [],
         "sitemap": {
             "enabled": false,

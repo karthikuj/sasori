@@ -2,6 +2,8 @@ import { Page, CDPSession } from 'puppeteer';
 import { createHash } from 'crypto';
 import chalk from 'chalk';
 import type { AttemptTiming } from './actionTimings';
+import { skippableLinkDestination } from './knownLinks';
+import { BatchActionNodeSnapshot, snapshotActionNodes } from './actionSnapshot';
 import { performance } from 'perf_hooks';
 
 import CrawlAction from './crawlAction';
@@ -27,17 +29,6 @@ function errorMessage(error: unknown): string {
 /**
  * One batched `page.evaluate` result per CSS path (failures do not abort siblings).
  */
-type BatchActionNodeSnapshot =
-    | {
-        ok: true;
-        cssPath: string;
-        outerHTML: string;
-        tagName: string;
-        prevElementOuterHTML: string | null;
-        nextElementOuterHTML: string | null;
-    }
-    | { ok: false; cssPath: string; error: string };
-
 /**
  * Finds the actions and inputs a crawl state offers.
  *
@@ -253,40 +244,7 @@ export class ActionDiscovery {
 
         for (let offset = 0; offset < cssPaths.length; offset += chunkSize) {
             const chunk = cssPaths.slice(offset, offset + chunkSize);
-            const batch = await page.evaluate((paths: string[]) => {
-                const out: BatchActionNodeSnapshot[] = [];
-                const doc = (globalThis as unknown as { document: { querySelector: (s: string) => unknown } }).document;
-                for (const cssPath of paths) {
-                    try {
-                        const el = doc.querySelector(cssPath) as {
-                            outerHTML: string;
-                            tagName: string;
-                            previousElementSibling: { outerHTML: string } | null;
-                            nextElementSibling: { outerHTML: string } | null;
-                        } | null;
-                        if (!el) {
-                            out.push({ ok: false, cssPath, error: 'not found' });
-                            continue;
-                        }
-                        out.push({
-                            ok: true,
-                            cssPath,
-                            outerHTML: el.outerHTML,
-                            tagName: el.tagName,
-                            prevElementOuterHTML: el.previousElementSibling
-                                ? el.previousElementSibling.outerHTML
-                                : null,
-                            nextElementOuterHTML: el.nextElementSibling
-                                ? el.nextElementSibling.outerHTML
-                                : null,
-                        });
-                    } catch (e: unknown) {
-                        const msg = e instanceof Error ? e.message : String(e);
-                        out.push({ ok: false, cssPath, error: msg });
-                    }
-                }
-                return out;
-            }, chunk);
+            const batch = await page.evaluate(snapshotActionNodes, chunk);
             all.push(...batch);
         }
 
@@ -403,7 +361,9 @@ export class ActionDiscovery {
                 // single un-executed copy speaking for every page it appears on
                 // (SCAN-198).
                 if (crawlManager.shouldRetainAction(cssPath, actionHash)) {
-                    crawlActions.push(new CrawlAction(node.tagName, 'click', cssPath, actionHash, currentState));
+                    const crawlAction = new CrawlAction(node.tagName, 'click', cssPath, actionHash, currentState);
+                    crawlAction.linkDestination = node.anchor ? skippableLinkDestination(node.anchor) : null;
+                    crawlActions.push(crawlAction);
                     crawlManager.registerActionSignature(cssPath, actionHash);
                 } else if (onDedup) {
                     // Dropped at discovery: already clicked elsewhere, or enough

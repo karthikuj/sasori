@@ -16,6 +16,7 @@ import { Browser as PuppeteerBrowser, Page } from 'puppeteer';
 import Crawler, { CrawlSession, MAX_RELOGIN_ATTEMPTS } from '../../src/crawler/crawler';
 import CrawlAction from '../../src/crawler/crawlAction';
 import CrawlState from '../../src/crawler/crawlState';
+import CrawlStateManager from '../../src/crawler/crawlStateManager';
 import { CrawlerConfig } from '../../src/types/crawler';
 import { ProbeResult } from '../../src/auth/sessionCheck';
 import { FakeBrowser, FakePage, flush } from '../browser/fakeBrowser';
@@ -535,6 +536,23 @@ describe('session check and re-login', () => {
             }
         });
         await expect(h.crawler.startCrawling()).rejects.toThrow('the login did not work');
+    });
+
+    // SCAN-258: a page loaded before a re-login may show something else after
+    // it, so it can no longer stand in for clicking a link to it.
+    it('forgets the known pages when the browser restarts and logs in again', async () => {
+        const forget = jest.spyOn(CrawlStateManager.prototype, 'forgetLinkStates');
+        try {
+            const h = harness(makeConfig({ instances: 1 }), 2, (n, _page, hh) => {
+                if (n === 1) {
+                    void hh.crawler.restartSession(hh.sessions()[0]!, 'test');
+                }
+            });
+            await h.crawler.startCrawling();
+            expect(forget).toHaveBeenCalled();
+        } finally {
+            forget.mockRestore();
+        }
     });
 
     it('does nothing while the browser is restarting', async () => {

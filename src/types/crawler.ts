@@ -113,6 +113,15 @@ export interface CrawlerSettings {
      * it from memory keeps the server writing no files.
      */
     recordCrawlGraph?: boolean;
+
+    /**
+     * Do not click a plain link to a page the crawl already reached by loading
+     * that URL in full; record it as a revisit instead (SCAN-258). Default true.
+     * Links that might do anything but load their URL (fragments, new windows,
+     * downloads, inline handlers, menu toggles) are always clicked. Turn it off
+     * for an app whose links run script that does something else on click.
+     */
+    skipKnownLinks?: boolean;
     /**
      * Ceiling on recorded edges. The recorder holds one small object per action,
      * which is nothing at a few thousand and is not nothing on a crawl that runs

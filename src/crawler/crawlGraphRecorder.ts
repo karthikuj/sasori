@@ -23,6 +23,7 @@ interface LiveEdge {
     cssPath: string;
     actionHash: string;
     status: LiveEdgeStatus;
+    skipped?: true;
 }
 
 /**
@@ -187,7 +188,7 @@ export class CrawlGraphRecorder {
      * @param action - The action being removed from its parent state.
      * @param reason - Why it was removed; defaults to a genuine resolution failure.
      */
-    recordPruned(action: CrawlAction, reason: PruneReason = 'unresolved'): void {
+    recordPruned(action: CrawlAction, reason: PruneReason = 'unresolved', target?: CrawlState): void {
         const key = this.edgeKey(action.parentState.stateId, action.actionHash);
         const edge = this.edges.get(key);
         if (edge && edge.status === 'executed') {
@@ -198,22 +199,26 @@ export class CrawlGraphRecorder {
             return;
         }
         const status: CrawlGraphEdgeStatus =
-            reason === 'revisited' ? 'revisited'
+            reason === 'revisited' || reason === 'known-link' ? 'revisited'
                 : reason === 'out-of-scope' ? 'out-of-scope'
                     // Spent by another copy of the same widget while this one
                     // waited: the same fate as a discovery-time dedup, and it
                     // reads as one in the artifact.
                     : reason === 'duplicate' ? 'deduped'
                         : 'pruned';
+        // A skipped link knows where it leads without having clicked, so its
+        // edge names the page (SCAN-258).
+        const skipped = reason === 'known-link' && target !== undefined;
         this.edges.set(key, {
             from: action.parentState.stateId,
-            to: null,
-            toStateHash: null,
+            to: skipped ? target.stateId : null,
+            toStateHash: skipped ? target.stateHash : null,
             element: action.element,
             action: action.action,
             cssPath: action.cssPath,
             actionHash: action.actionHash,
             status,
+            ...(skipped ? { skipped: true as const } : {}),
         });
     }
 

@@ -155,6 +155,25 @@ describe('Crawler.seedCrawl', () => {
             expect(manager.getStates().filter((s) => s.stateHash === 'login')).toHaveLength(1);
         });
 
+        // SCAN-258: loading a seed's URL lands on its state even after a
+        // redirect, so a link to the requested URL is a known page too.
+        it('knows a redirected or merged seed by the URL it requested', async () => {
+            const { manager } = await seed(makeConfig({
+                extraSeeds: ['https://shop.test/account', 'https://shop.test/orders'],
+            }), {
+                [ENTRY]: {},
+                'https://shop.test/account': { redirect: 'https://shop.test/login', hash: 'login' },
+                'https://shop.test/orders': { redirect: 'https://shop.test/login', hash: 'login' },
+                'https://shop.test/login': { hash: 'login' },
+            });
+            const login = manager.getStates().find((st) => st.stateHash === 'login');
+
+            expect(manager.getLinkState('https://shop.test/login')).toBe(login);
+            expect(manager.getLinkState('https://shop.test/account')).toBe(login);
+            expect(manager.getLinkState('https://shop.test/orders')).toBe(login);
+            expect(manager.getLinkState(ENTRY)?.url).toBe(ENTRY);
+        });
+
         it('merges a seed whose DOM matches the entry point', async () => {
             const { urls } = await seed(makeConfig({ extraSeeds: ['https://shop.test/index.html'] }), {
                 [ENTRY]: { hash: 'home' },

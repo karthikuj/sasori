@@ -48,6 +48,13 @@ class CrawlAction implements CrawlActionInterface, CrawlActionClassInterface {
     public childState: CrawlState | null;
 
     /**
+     * For a plain link, the key of the URL clicking it can only load (see
+     * `knownLinks.ts`); null for anything else. The crawl skips the click when
+     * it already has that page from a full load (SCAN-258).
+     */
+    public linkDestination: string | null = null;
+
+    /**
      * CrawlAction object constructor
      * @param element - The element type this action targets
      * @param action - The action to perform on the element

@@ -12,6 +12,14 @@ All notable changes to this project will be documented in this file.
   `Sitemap:` lines. Set `respectRobots: true` to obey it as before. (SCAN-260)
 
 ### Added
+- Sasori no longer clicks a plain link to a page it already reached by loading
+  that URL in full. It records the link in the crawl graph as a revisit of
+  that page (`skipped: true`) and moves on, saving the click, the wait after
+  it and the trip back. Where a link goes is worked out by the browser, so
+  `<base href>` and relative paths are handled, and links that might do
+  something else (a `#` in the URL, a new window, a download, an inline
+  `onclick`, a menu toggle) are always clicked. Known pages are forgotten after
+  a re-login. Turn it off with `crawler.skipKnownLinks: false`. (SCAN-258)
 - `--timings <file>` profiles a crawl: one JSON line per action with the time
   spent replaying, filling, clicking, settling (and what ended the wait),
   hashing and discovering, then a summary. Sasori prints each step's share of

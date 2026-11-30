@@ -3,6 +3,7 @@ import chalk from 'chalk';
 
 import CrawlAction from './crawlAction';
 import CrawlInput from './crawlInput';
+import CrawlState from './crawlState';
 import CrawlStateManager from './crawlStateManager';
 import { PruneReason } from './crawlGraph';
 import { CrawlerSettings } from '../types/crawler';
@@ -51,7 +52,7 @@ export class ActionReplay {
         private readonly config: CrawlerSettings,
         private readonly hashPage: (page: Page) => Promise<string>,
         private readonly recordUrl: (url: string) => void,
-        private readonly onPrune?: (crawlAction: CrawlAction, reason: PruneReason) => void,
+        private readonly onPrune?: (crawlAction: CrawlAction, reason: PruneReason, target?: CrawlState) => void,
     ) { }
 
     /**
@@ -340,7 +341,12 @@ export class ActionReplay {
      * (`revisited`, `out-of-scope`) so the crawl graph can tell a coverage gap
      * from an action that simply landed somewhere already known (SCAN-198).
      */
-    removeCrawlActionFromState(crawlManager: CrawlStateManager, crawlAction: CrawlAction, reason: PruneReason = 'unresolved'): void {
+    removeCrawlActionFromState(
+        crawlManager: CrawlStateManager,
+        crawlAction: CrawlAction,
+        reason: PruneReason = 'unresolved',
+        target?: CrawlState,
+    ): void {
         crawlManager.unregisterActionSignature(crawlAction.cssPath, crawlAction.actionHash);
         crawlAction.getParentState().crawlActions = crawlAction.getParentState().crawlActions.filter((value) =>
             crawlAction.actionId !== value.actionId
@@ -348,7 +354,7 @@ export class ActionReplay {
         // Every prune — whether initiated by the crawl loop or by a replay
         // failure inside performAction — funnels through here, so this is the one
         // place the crawl-graph recorder needs to see them (SCAN-197).
-        this.onPrune?.(crawlAction, reason);
+        this.onPrune?.(crawlAction, reason, target);
     }
 
     /**

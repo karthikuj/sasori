@@ -1,5 +1,6 @@
 import CrawlState from './crawlState';
 import CrawlAction from './crawlAction';
+import { linkStateKey, linkUrlKey } from './knownLinks';
 
 /**
  * Interface for the CrawlStateManager class
@@ -18,6 +19,9 @@ export interface CrawlStateManagerInterface {
     hasExecutedActionSignature(cssPath: string, actionHash: string): boolean;
     markActionSignatureExecuted(cssPath: string, actionHash: string): void;
     getStateByHash(stateHash: string): CrawlState | null;
+    getLinkState(destination: string): CrawlState | null;
+    registerLinkUrl(url: string, state: CrawlState): void;
+    forgetLinkStates(): void;
     getStates(): CrawlState[];
     getNextCrawlAction(): CrawlAction | null;
     isCrawlActionUnique(cssPath: string, actionHash: string): boolean;
@@ -59,6 +63,15 @@ export class CrawlStateManager implements CrawlStateManagerInterface {
      * {@link CrawlState.stateHash} remains the canonical field on each vertex.
      */
     private readonly stateByHash: Map<string, CrawlState> = new Map();
+
+    /**
+     * Pages the crawl reached by a full load of their URL, keyed by that URL
+     * without a fragment (SCAN-258). A link to one of these is a revisit the
+     * crawl can record without clicking. Only `link` arrivals go in, because
+     * that is the only kind of state a URL is known to reproduce: replay relies
+     * on the same thing. The first state reached for a URL keeps the key.
+     */
+    private readonly linkStateByUrl: Map<string, CrawlState> = new Map();
 
     /**
      * Ref-count of (cssPath, actionHash) signatures across all actions in the graph.
@@ -201,7 +214,41 @@ export class CrawlStateManager implements CrawlStateManagerInterface {
             throw new Error('Invalid CrawlState provided to registerState');
         }
         this.stateByHash.set(state.stateHash, state);
+        if (state.arrivalType === 'link') {
+            this.registerLinkUrl(state.url, state);
+        }
         this.enqueueActionsForState(state);
+    }
+
+    /**
+     * Records that a full load of `url` produced `state`. Called for every
+     * `link` state, and by the crawler for a seed's requested URL when a
+     * redirect took it elsewhere, since loading that URL again lands there too.
+     * A URL with a fragment is not recorded.
+     */
+    public registerLinkUrl(url: string, state: CrawlState): void {
+        const key = linkStateKey(url);
+        if (key !== null && !this.linkStateByUrl.has(key)) {
+            this.linkStateByUrl.set(key, state);
+        }
+    }
+
+    /**
+     * The state a full load of this destination produced, if the crawl has one.
+     * @param destination - A link's destination key (see `knownLinks.ts`).
+     */
+    public getLinkState(destination: string): CrawlState | null {
+        const key = linkUrlKey(destination);
+        return key === null ? null : this.linkStateByUrl.get(key) ?? null;
+    }
+
+    /**
+     * Forgets every known page. Called after a re-login: what a page shows can
+     * depend on who is logged in, so a page loaded before it is no longer a
+     * safe stand-in for clicking a link.
+     */
+    public forgetLinkStates(): void {
+        this.linkStateByUrl.clear();
     }
 
     /**
