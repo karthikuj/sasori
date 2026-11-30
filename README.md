@@ -164,7 +164,7 @@ node dist/bin/index.js start --config ./config/config.json
 ### Start a single crawl
 
 ```bash
-sasori start --config ./config.json [--output urls.txt] [--inventory inv.json] [--crawl-graph graph.json]
+sasori start --config ./config.json [--output urls.txt] [--inventory inv.json] [--crawl-graph graph.json] [--timings profile.jsonl]
 ```
 
 | Flag | Alias | What it does |
@@ -173,6 +173,7 @@ sasori start --config ./config.json [--output urls.txt] [--inventory inv.json] [
 | `--output` | `-o` | Write every in scope URL to this file. |
 | `--inventory` | `-i` | Write the endpoint and state inventory as JSON. |
 | `--crawl-graph` | `-g` | Write the crawl graph as JSON, plus `.mmd` and `.dot` versions next to it. |
+| `--timings` | | Profile the crawl: write how long every action spent on each step, as JSON Lines. For profiling only. See [Timing profile](#timing-profile). |
 
 Press Ctrl+C to stop early. Sasori unwinds cleanly and still writes the output,
 inventory, and crawl graph for what it covered so far.
@@ -211,6 +212,38 @@ Sasori can write three kinds of output, and you can ask for any mix of them.
   between them, with the status of each click. It is also written as a Mermaid
   file you can render on GitHub and a DOT file for large graphs. This is the
   file to read when you want to know why something was or was not crawled.
+
+### Timing profile
+
+`--timings <file>` is for profiling Sasori itself, for example to measure a
+change that should make crawling faster. Leave it off for real scans. It is a
+CLI flag only: it is not a config key, so a scan started through the API can
+never turn it on.
+
+It writes one JSON line per action the crawl attempts, then one summary line.
+Each action's line says how long it spent:
+
+- getting the window back to the action's page first (**replay**), with the
+  number of full page loads and clicks that took;
+- filling inputs, clicking, and waiting for the page to settle, and what
+  ended the wait: the DOM went quiet, the network went idle, the 3-second cap
+  ran out, or the page navigated away;
+- hashing the page it landed on, and, for a new page, finding its actions,
+  with the `[click]` probe shown separately.
+
+It also records the outcome (new page, known page, failed, out of scope), the
+requests made, and whether the click navigated. At the end of the crawl
+Sasori prints each step's share of the time, how long it took to reach the
+first action (browser launch, login and seed pages), replay counts and how
+often the settle wait hit its cap.
+
+The profile adds a few microseconds per action, sends no extra requests, and
+never changes the inventory or crawl graph. To compare two profiles as a
+Markdown table:
+
+```bash
+make timings-summary BEFORE=before.jsonl AFTER=after.jsonl
+```
 
 ## Configuration
 

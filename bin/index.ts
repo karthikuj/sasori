@@ -89,6 +89,11 @@ yarg.command({
             demandOption: false,
             type: 'string',
         },
+        timings: {
+            describe: 'Profile the crawl: write how long every action spent replaying, clicking, settling and discovering, as JSON Lines (SCAN-257). For profiling, not production',
+            demandOption: false,
+            type: 'string',
+        },
         'crawl-graph': {
             alias: 'g',
             describe: 'Output file for the crawl graph (states + action edges + status, JSON; .mmd/.dot siblings written too)',
@@ -129,7 +134,8 @@ yarg.command({
                 // end of the crawl, so it is not emptied up front.
                 value.crawler['crawlGraphFile'] = argv['crawlGraph'];
             }
-            const crawler = new Crawler(value);
+            // Not a config key, so an API scan request cannot turn it on.
+            const crawler = new Crawler(value, argv.timings ? { timingsFile: argv.timings } : {});
             // Stop gracefully on Ctrl-C / SIGTERM so the crawl unwinds through
             // its `finally` and still writes the inventory and crawl-graph
             // artifacts — a crawl that was interrupted still covered something,

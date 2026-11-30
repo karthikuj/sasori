@@ -12,6 +12,12 @@ All notable changes to this project will be documented in this file.
   `Sitemap:` lines. Set `respectRobots: true` to obey it as before. (SCAN-260)
 
 ### Added
+- `--timings <file>` profiles a crawl: one JSON line per action with the time
+  spent replaying, filling, clicking, settling (and what ended the wait),
+  hashing and discovering, then a summary. Sasori prints each step's share of
+  the time at the end. For profiling only: it is a CLI flag, not a config key,
+  so an API scan cannot turn it on. `make timings-summary` compares two
+  profiles, and `make bench-crawlmaze` now keeps one for every run. (SCAN-257)
 - With `respectRobots: true`, Sasori warns the first time each `Disallow` rule
   blocks a URL, prints a summary of blocked pages per rule at the end of the
   crawl, and lists them under `robotsBlocked` in the inventory. (SCAN-260)

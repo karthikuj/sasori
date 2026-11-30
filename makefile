@@ -47,6 +47,7 @@ PORT       ?= 3100
         lint type-check format \
         test test-watch test-coverage test-ci \
         bench bench-stripdom bench-crawlmaze bench-crawlmaze-before bench-crawlmaze-after \
+        run-profile timings-summary \
         version
 
 .DEFAULT_GOAL := help
@@ -107,6 +108,13 @@ run-crawl: build ## Run a crawl, write inventory + crawl graph: CONFIG=... INVEN
 	@$(NODE) $(CLI_ENTRY) start --config "$(CONFIG)" --inventory "$(INVENTORY)" --crawl-graph "$(CRAWL_GRAPH)"
 	@echo "Crawl inventory: $(INVENTORY)"
 	@echo "Crawl graph:     $(CRAWL_GRAPH) (+ .mmd, .dot)"
+
+# A crawl with the per-action timing profile on (SCAN-257). For profiling only:
+# the API server never writes one.
+run-profile: build ## Profile a crawl: CONFIG=... TIMINGS=out.jsonl [INVENTORY=...] (see timings-summary)
+	@test -f "$(CONFIG)" || (echo "Config not found: $(CONFIG)  (set CONFIG=...)"; exit 1)
+	@test -n "$(TIMINGS)" || (echo "Set TIMINGS=path/to/profile.jsonl"; exit 1)
+	@$(NODE) $(CLI_ENTRY) start --config "$(CONFIG)" --timings "$(TIMINGS)" $(if $(INVENTORY),--inventory "$(INVENTORY)")
 
 run-api: build ## Start REST API server (override HOST= PORT= on the command line)
 	@$(NODE) $(CLI_ENTRY) api --host "$(HOST)" --port "$(PORT)"
@@ -201,3 +209,7 @@ bench-crawlmaze-before: build ## Record the pre-change crawlmaze baseline
 bench-crawlmaze-after: build ## Record the post-change crawlmaze result and diff it
 	@bench/crawlmaze.sh after
 	@bench/crawlmaze-compare.sh
+
+timings-summary: build ## Compare timing profiles: BEFORE=a.jsonl [AFTER=b.jsonl] (Markdown table)
+	@test -f "$(BEFORE)" || (echo "Set BEFORE=path/to/profile.jsonl"; exit 1)
+	@$(NODE) $(DIST_DIR)/bench/timings-summary.js "$(BEFORE)" $(AFTER)

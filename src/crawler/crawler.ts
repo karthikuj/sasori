@@ -1,10 +1,12 @@
 import { Browser as PuppeteerBrowser, HTTPResponse, Page } from 'puppeteer';
 import { writeFileSync } from 'fs';
 import path from 'path';
+import { performance } from 'perf_hooks';
 import chalk from 'chalk';
 
 import ActionDiscovery from './actionDiscovery';
 import ActionReplay from './actionReplay';
+import { ActionTimings, AttemptTiming, formatTimingSummary } from './actionTimings';
 import BrowserSession, { BrowserLauncher } from '../browser/browserSession';
 import { checkProxyReachable } from '../browser/proxyCheck';
 import CrawlAction from './crawlAction';
@@ -98,6 +100,12 @@ const POST_LOGIN_IDLE_CAP_MS = 10_000;
  * One crawl worker: a window that takes actions off the shared frontier. Its
  * page is replaced when its browser restarts.
  */
+/** Options for one run that are not crawl config (see the constructor). */
+export interface CrawlerRunOptions {
+    /** Write a per-action timing profile here, as JSON Lines (SCAN-257). */
+    timingsFile?: string;
+}
+
 export interface CrawlWorker {
     index: number;
     session: CrawlSession;
@@ -190,6 +198,16 @@ class Crawler {
     private graphRecorder: CrawlGraphRecorder | null = null;
 
     /**
+     * Per-action timing profile, when the CLI asked for one with `--timings`
+     * (SCAN-257). Null on every other crawl, and every use is an optional call,
+     * so a normal crawl pays nothing for it.
+     */
+    private timings: ActionTimings | null = null;
+
+    /** Where `--timings` writes, or undefined when profiling is off. */
+    private readonly timingsFile: string | undefined;
+
+    /**
      * Array of all interactable elements
      */
     public allInteractables: string[];
@@ -262,9 +280,13 @@ class Crawler {
     /**
      * Crawler class constructor.
      * @param config - Configuration object containing browser and crawler settings
+     * @param options - Run options that are deliberately not part of the
+     * config, so an API scan request cannot set them. `timingsFile` turns on
+     * the per-action timing profile (SCAN-257); only the CLI passes it.
      */
-    constructor(config: CrawlerConfig) {
+    constructor(config: CrawlerConfig, options: CrawlerRunOptions = {}) {
         this.config = config;
+        this.timingsFile = options.timingsFile;
         this.crawlerConfig = config.crawler;
         this.authInProgress = false;
         this.allUrls = new Set<string>();
@@ -463,7 +485,14 @@ class Crawler {
      * @param crawlManager - Crawl state manager instance
      * @return Promise resolving to a new CrawlState object
      */
-    async getNewCrawlState(page: Page, crawlDepth: number, stateHash: string, crawlManager: CrawlStateManager, arrivalType: ArrivalType): Promise<CrawlState> {
+    async getNewCrawlState(
+        page: Page,
+        crawlDepth: number,
+        stateHash: string,
+        crawlManager: CrawlStateManager,
+        arrivalType: ArrivalType,
+        timing?: AttemptTiming | null,
+    ): Promise<CrawlState> {
         // console.log(`Crawl state creator called for page: ${page.url()}`);
         const crawlState = new CrawlState(page.url(), stateHash, crawlDepth, arrivalType);
         crawlState.crawlActions = await this.discovery.getCrawlActions(
@@ -473,11 +502,14 @@ class Crawler {
             this.graphRecorder
                 ? (element, cssPath, actionHash): void =>
                     this.graphRecorder?.recordDeduped(crawlState, element, cssPath, actionHash)
-                : undefined
+                : undefined,
+            timing,
         );
+        const inputsStart = timing ? performance.now() : 0;
         // console.log('Crawl actions found:');
         // console.log(crawlState.crawlActions.map((action) => action.cssPath));
         crawlState.crawlInputs = await this.discovery.getCrawlInputs(page, crawlState);
+        timing?.add('inputsMs', performance.now() - inputsStart);
         // console.log(`Crawl inputs found:`);
         // console.log(crawlState.crawlInputs.map((input) => input.cssPath));
         crawlManager.registerState(crawlState);
@@ -521,8 +553,8 @@ class Crawler {
      * @param crawlerAction - The action to perform
      * @param page - Puppeteer page instance
      */
-    async performAction(crawlManager: CrawlStateManager, crawlerAction: CrawlAction, page: Page): Promise<boolean> {
-        return this.replay.performAction(crawlManager, crawlerAction, page);
+    async performAction(crawlManager: CrawlStateManager, crawlerAction: CrawlAction, page: Page, timing?: AttemptTiming | null): Promise<boolean> {
+        return this.replay.performAction(crawlManager, crawlerAction, page, timing);
     }
 
     /**
@@ -684,12 +716,40 @@ class Crawler {
         // frontier reaches first (SCAN-198).
         if (crawlManager.hasExecutedActionSignature(currentAction.cssPath, currentAction.actionHash)) {
             this.removeCrawlActionFromState(crawlManager, currentAction, 'duplicate');
+            this.timings?.skippedDuplicate();
             return currentState;
         }
 
+        const timing = this.timings?.begin(page, {
+            element: currentAction.element,
+            cssPath: currentAction.cssPath,
+            actionHash: currentAction.actionHash,
+            parentStateHash: currentAction.getParentState().stateHash,
+        }) ?? null;
+        if (!timing) {
+            return this.runOneAction(crawlManager, currentAction, page, currentState, null);
+        }
+        try {
+            return await this.runOneAction(crawlManager, currentAction, page, currentState, timing);
+        } finally {
+            this.timings?.end(timing);
+        }
+    }
+
+    /**
+     * The body of {@link crawlOneAction}: click, then classify where it led.
+     * @param timing - The attempt's stopwatch, or null when not profiling.
+     */
+    private async runOneAction(
+        crawlManager: CrawlStateManager,
+        currentAction: CrawlAction,
+        page: Page,
+        currentState: CrawlState,
+        timing: AttemptTiming | null,
+    ): Promise<CrawlState> {
         let clicked = false;
         try {
-            clicked = await this.performAction(crawlManager, currentAction, page);
+            clicked = await this.performAction(crawlManager, currentAction, page, timing);
         } catch (err) {
             if (this.abortController.signal.aborted) {
                 return currentState;
@@ -705,6 +765,18 @@ class Crawler {
         }
 
         const currentStateHash = await this.getPageHash(page);
+        if (timing) {
+            timing.lap('hashMs');
+            timing.record.toState = currentStateHash;
+            // A click that was never dispatched keeps the failure recorded by
+            // performAction (or is a plain failure); only a dispatched one is
+            // classified below.
+            if (clicked) {
+                timing.record.outcome = 'revisited';
+            } else if (timing.record.outcome === 'interrupted') {
+                timing.record.outcome = 'failed';
+            }
+        }
         const existingState = crawlManager.getStateByHash(currentStateHash);
         if (existingState) {
             // The action ran and landed on a state we already hold: it is
@@ -717,7 +789,11 @@ class Crawler {
             const previousUrl = currentAction.getParentState().url.split('#')[0];
             const newUrl = page.url().split('#')[0];
             const arrivalType: ArrivalType = (currentAction.element === CrawlAction.ANCHOR && previousUrl !== newUrl) ? 'link' : 'dom';
-            const newState = await this.getNewCrawlState(page, currentAction.getParentState().crawlDepth + 1, currentStateHash, crawlManager, arrivalType);
+            const newState = await this.getNewCrawlState(page, currentAction.getParentState().crawlDepth + 1, currentStateHash, crawlManager, arrivalType, timing);
+            if (timing) {
+                timing.lap('discoveryMs');
+                if (clicked) timing.record.outcome = 'executed';
+            }
             currentAction.childState = newState;
             if (newState) {
                 newState.parentAction = currentAction;
@@ -727,6 +803,7 @@ class Crawler {
         }
         // Ran, but left the configured scope — a boundary the crawl
         // declines to cross, not a coverage gap.
+        if (timing && clicked) timing.record.outcome = 'out-of-scope';
         this.removeCrawlActionFromState(crawlManager, currentAction, 'out-of-scope');
         return currentState;
     }
@@ -793,6 +870,7 @@ class Crawler {
         page.setDefaultTimeout(this.crawlerConfig.eventTimeout);
         page.setDefaultNavigationTimeout(this.crawlerConfig.navigationTimeout);
         this.attachPageDebugListeners(page, pageIdx);
+        this.timings?.attachWindow(page, pageIdx);
         await this.maximizeViewport(page);
 
         const basicAuth = this.crawlerConfig.authentication.basicAuth;
@@ -1470,6 +1548,10 @@ class Crawler {
         this.crawlFailure = null;
         this.crawlLoopStarted = false;
         try {
+            if (this.timingsFile) {
+                this.timings = new ActionTimings(this.timingsFile);
+                console.log(chalk.yellow(`[INFO] Timing profile on (--timings): writing ${this.timingsFile}. For profiling only.`));
+            }
             const mode = this.sessionMode();
             const instances = this.config.browser.instances;
             this.sessions = this.buildSessions();
@@ -1590,6 +1672,7 @@ class Crawler {
             console.log(chalk.greenBright.bold('Scan completed'));
         } finally {
             this.logRobotsBlockSummary();
+            await this.closeTimings();
             // Close every browser however the crawl ended — completed, stopped,
             // or thrown — and delete the profiles Sasori made for them. Closing
             // is idempotent with stopCrawling()'s close.
@@ -1870,6 +1953,25 @@ class Crawler {
         // Only when something was blocked, so a crawl with respectRobots off
         // (the default) writes the same artifact as before SCAN-260.
         return robotsBlocked.length > 0 ? { ...inventory, robotsBlocked } : inventory;
+    }
+
+    /**
+     * Writes the timing summary line, closes the file and prints the summary.
+     * Nothing when profiling is off.
+     */
+    private async closeTimings(): Promise<void> {
+        const timings = this.timings;
+        if (!timings) {
+            return;
+        }
+        this.timings = null;
+        try {
+            const summary = await timings.close(this.crawlManager?.getReplayPlanStats());
+            console.log(chalk.cyan(`[TIMINGS] ${formatTimingSummary(summary).join('\n[TIMINGS] ')}`));
+            console.log(chalk.cyan(`[TIMINGS] Profile written to ${timings.file}`));
+        } catch (err) {
+            console.warn(chalk.yellow(`[WARN] Could not write the timing profile ${timings.file}: ${errorMessage(err)}`));
+        }
     }
 
     /**

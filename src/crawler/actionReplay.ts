@@ -6,6 +6,7 @@ import CrawlInput from './crawlInput';
 import CrawlStateManager from './crawlStateManager';
 import { PruneReason } from './crawlGraph';
 import { CrawlerSettings } from '../types/crawler';
+import type { AttemptTiming, SettleReason } from './actionTimings';
 
 /**
  * Normalises anything thrown into a message string.
@@ -74,10 +75,13 @@ export class ActionReplay {
      * @param crawlManager - Crawl state manager instance
      * @param crawlerAction - The action to perform
      * @param page - Puppeteer page instance
+     * @param timing - The attempt's stopwatch when `--timings` is on (SCAN-257);
+     * every use is an optional call, so a normal crawl does no timing work.
      */
-    async performAction(crawlManager: CrawlStateManager, crawlerAction: CrawlAction, page: Page): Promise<boolean> {
+    async performAction(crawlManager: CrawlStateManager, crawlerAction: CrawlAction, page: Page, timing?: AttemptTiming | null): Promise<boolean> {
         let node;
         const currentStateHash = await this.hashPage(page);
+        timing?.lap('preHashMs');
         if (currentStateHash !== crawlerAction.parentState.stateHash) {
             const replayPlan = crawlManager.getOptimizedReplayPlan(crawlerAction.parentState);
             // // Log the replay plan in detail
@@ -110,12 +114,18 @@ export class ActionReplay {
             // } else {
             //     console.log('\tNo replay plan available.');
             // }
-            if (!replayPlan) return false;
+            if (!replayPlan) {
+                timing?.failed('replay-failed');
+                timing?.lap('replayMs');
+                return false;
+            }
+            timing?.replayed(replayPlan.baselineUrl, replayPlan.actionsToReplay.length);
             {
                 const maxRetries = this.config.maxActionRetries ?? 3;
                 let success = false;
                 for (let attempt = 1; attempt <= maxRetries; attempt++) {
                     try {
+                        timing?.replayNavigation();
                         await page.goto(replayPlan.baselineUrl, { waitUntil: 'domcontentloaded' });
                         await page.waitForFunction(() => document.readyState === 'complete', { timeout: this.config.navigationTimeout });
                         success = true;
@@ -129,6 +139,8 @@ export class ActionReplay {
                 }
                 if (!success) {
                     console.error(chalk.red('[ERROR] Exhausted retries navigating to baseline state'));
+                    timing?.failed('replay-failed');
+                    timing?.lap('replayMs');
                     return false;
                 }
             }
@@ -143,10 +155,14 @@ export class ActionReplay {
                     node = await page.waitForSelector(crawlAction.cssPath);
                 } catch (error) {
                     this.removeCrawlActionFromState(crawlManager, crawlAction);
+                    timing?.failed('replay-failed');
+                    timing?.lap('replayMs');
                     return false;
                 }
                 if (!node) {
                     this.removeCrawlActionFromState(crawlManager, crawlAction);
+                    timing?.failed('replay-failed');
+                    timing?.lap('replayMs');
                     return false;
                 }
                 try {
@@ -159,28 +175,39 @@ export class ActionReplay {
                         } catch (evalError) {
                             console.error(chalk.red(`\n[ERROR] ${evalError instanceof Error ? evalError.message : 'Unknown error'}`));
                             this.removeCrawlActionFromState(crawlManager, crawlAction);
+                            timing?.failed('replay-failed');
+                            timing?.lap('replayMs');
                             return false;
                         }
                     } else {
                         console.error(chalk.red(`\n[ERROR] ${message}`));
                         this.removeCrawlActionFromState(crawlManager, crawlAction);
+                        timing?.failed('replay-failed');
+                        timing?.lap('replayMs');
                         return false;
                     }
                 }
             }
+            timing?.lap('replayMs');
         }
 
         if (crawlerAction.element !== CrawlAction.ANCHOR) {
             await this.fillAllInputs(page, crawlerAction.parentState.crawlInputs);
         }
+        timing?.lap('fillMs');
+        timing?.markBeforeClick();
         try {
             node = await page.waitForSelector(crawlerAction.cssPath);
         } catch (error) {
             this.removeCrawlActionFromState(crawlManager, crawlerAction);
+            timing?.failed('failed');
+            timing?.lap('clickMs');
             return false;
         }
         if (!node) {
             this.removeCrawlActionFromState(crawlManager, crawlerAction);
+            timing?.failed('failed');
+            timing?.lap('clickMs');
             return false;
         }
         try {
@@ -208,7 +235,10 @@ export class ActionReplay {
         // idle (a readiness signal, not a fixed sleep) settles both hard and soft
         // navigations and returns promptly for a click that changed nothing
         // (SCAN-198).
-        await this.settleAfterAction(page);
+        timing?.lap('clickMs');
+        const settleReason = await this.settleAfterAction(page);
+        timing?.settled(settleReason);
+        timing?.lap('settleMs');
 
         // An action can navigate, and the URL it lands on may be one no request
         // interceptor reported — a same-document route change, for instance. The
@@ -239,15 +269,21 @@ export class ActionReplay {
      * swallowed — a settle is best-effort, and the replay hash-check is the
      * backstop if the page is still not where we expect.
      */
-    private async settleAfterAction(page: Page): Promise<void> {
-        await Promise.race([
-            this.waitForDomQuiet(page, ActionReplay.SETTLE_QUIET_MS, ActionReplay.SETTLE_CAP_MS).catch(() => undefined),
-            page.waitForNetworkIdle({ idleTime: ActionReplay.SETTLE_QUIET_MS, timeout: ActionReplay.SETTLE_CAP_MS }).catch(() => undefined),
+    private async settleAfterAction(page: Page): Promise<SettleReason> {
+        // Each arm resolves with what ended it, for the timing profile
+        // (SCAN-257). Rejections still resolve the race at once, as before: a
+        // destroyed execution context means the document went away.
+        const reason = await Promise.race<SettleReason>([
+            this.waitForDomQuiet(page, ActionReplay.SETTLE_QUIET_MS, ActionReplay.SETTLE_CAP_MS)
+                .then((quiet): SettleReason => (quiet ? 'dom-quiet' : 'cap'), (): SettleReason => 'navigated'),
+            page.waitForNetworkIdle({ idleTime: ActionReplay.SETTLE_QUIET_MS, timeout: ActionReplay.SETTLE_CAP_MS })
+                .then((): SettleReason => 'network-idle', (): SettleReason => 'cap'),
         ]);
 
         if (this.config.eventWait && this.config.eventWait > 0) {
             await new Promise((resolve) => setTimeout(resolve, this.config.eventWait));
         }
+        return reason;
     }
 
     /**
@@ -256,9 +292,10 @@ export class ActionReplay {
      * a full document navigation the execution context is destroyed and the
      * evaluate rejects; the caller swallows that (the network-idle arm or the
      * subsequent hash-check covers the hard-navigation case).
+     * @return True when the DOM went quiet, false when the cap ran out first.
      */
-    private async waitForDomQuiet(page: Page, quietMs: number, capMs: number): Promise<void> {
-        await page.evaluate(
+    private async waitForDomQuiet(page: Page, quietMs: number, capMs: number): Promise<boolean> {
+        return page.evaluate(
             (quiet: number, cap: number) => {
                 // Access browser globals via a cast, the way the other in-page
                 // evaluates in this codebase do, so the Node tsconfig lib need not
@@ -269,11 +306,12 @@ export class ActionReplay {
                     setTimeout: (fn: () => void, ms: number) => number;
                     clearTimeout: (id: number) => void;
                 };
-                return new Promise<void>((resolve) => {
-                    let quietTimer = g.setTimeout(resolve, quiet);
+                return new Promise<boolean>((resolve) => {
+                    const quietNow = (): void => resolve(true);
+                    let quietTimer = g.setTimeout(quietNow, quiet);
                     const observer = new g.MutationObserver(() => {
                         g.clearTimeout(quietTimer);
-                        quietTimer = g.setTimeout(resolve, quiet);
+                        quietTimer = g.setTimeout(quietNow, quiet);
                     });
                     observer.observe(g.document.documentElement, {
                         subtree: true,
@@ -284,7 +322,7 @@ export class ActionReplay {
                     g.setTimeout(() => {
                         observer.disconnect();
                         g.clearTimeout(quietTimer);
-                        resolve();
+                        resolve(false);
                     }, cap);
                 });
             },
