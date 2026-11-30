@@ -8,14 +8,11 @@
  * the cost would still return the right value.
  */
 
-import { CDPSession } from 'puppeteer';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import ActionDiscovery from '../../src/crawler/actionDiscovery';
 import Crawler from '../../src/crawler/crawler';
-import CrawlInput from '../../src/crawler/crawlInput';
 import DomStripper from '../../src/crawler/domStripper';
 import { CrawlerConfig } from '../../src/types/crawler';
 
@@ -28,23 +25,6 @@ function buildCrawler(overrides: Record<string, unknown> = {}): Crawler {
     const config = (global as any).testUtils.createValidConfig() as CrawlerConfig;
     Object.assign(config.crawler, overrides);
     return new Crawler(config);
-}
-
-/**
- * Builds the action-discovery unit on its own — no browser, no crawl loop.
- * @param overrides Fields merged into `crawler` config.
- * @return An ActionDiscovery instance and the debug lines it emitted.
- */
-function buildDiscovery(overrides: Record<string, unknown> = {}) {
-    const config = (global as any).testUtils.createValidConfig() as CrawlerConfig;
-    Object.assign(config.crawler, overrides);
-    const stripper = new DomStripper([
-        ...config.crawler.elements,
-        ...CrawlInput.INPUT_FIELDS.map((field) => field.CSS_PATH),
-    ]);
-    const debugLines: string[] = [];
-    const discovery = new ActionDiscovery(config.crawler, stripper, (m) => debugLines.push(m));
-    return { discovery, debugLines };
 }
 
 describe('inContext regex compilation (SCAN-87)', () => {
@@ -184,144 +164,6 @@ describe('appendUrlToOutputFile (SCAN-88)', () => {
     it('closes cleanly when nothing was ever written', async () => {
         const crawler = buildCrawler({ outputFile: path.join(tmpDir, 'urls.txt') });
         await expect((crawler as any).closeOutputFile()).resolves.toBeUndefined();
-    });
-});
-
-describe('findNodesWithClickListeners (SCAN-86)', () => {
-    /**
-     * A fake CDP session that records concurrency and answers the four commands
-     * the listener sweep uses.
-     * @param nodeCount How many elements the page reports.
-     * @param clickableNodeIds Node ids that should report a click listener.
-     * @return The fake session plus the counters the tests assert on.
-     */
-    function fakeClient(nodeCount: number, clickableNodeIds: Set<number>) {
-        const calls: Record<string, number> = {};
-        let inFlight = 0;
-        let maxInFlight = 0;
-        let releasedGroup: string | null = null;
-        const resolvedGroups: string[] = [];
-
-        const send = jest.fn(async (method: string, params: any = {}) => {
-            calls[method] = (calls[method] ?? 0) + 1;
-            inFlight++;
-            maxInFlight = Math.max(maxInFlight, inFlight);
-            // A real round-trip is asynchronous; a synchronous fake would hide
-            // whether the caller overlaps its requests at all.
-            await new Promise((resolve) => setTimeout(resolve, 1));
-            try {
-                switch (method) {
-                    case 'DOM.getDocument':
-                        return { root: { nodeId: 1 } };
-                    case 'DOM.querySelectorAll':
-                        return { nodeIds: Array.from({ length: nodeCount }, (_, i) => i + 10) };
-                    case 'DOM.enable':
-                    case 'Runtime.enable':
-                        return {};
-                    case 'DOM.resolveNode':
-                        if (params.objectGroup) {
-                            resolvedGroups.push(params.objectGroup);
-                        }
-                        return { object: { objectId: `obj-${params.nodeId}` } };
-                    case 'DOMDebugger.getEventListeners':
-                        return {
-                            listeners: clickableNodeIds.has(Number(String(params.objectId).replace('obj-', '')))
-                                ? [{ type: 'click' }]
-                                : [{ type: 'mouseover' }],
-                        };
-                    case 'DOM.describeNode':
-                        return {
-                            node: {
-                                localName: 'div',
-                                attributes: ['id', `n${params.nodeId}`],
-                            },
-                        };
-                    case 'Runtime.releaseObjectGroup':
-                        releasedGroup = params.objectGroup;
-                        return {};
-                    default:
-                        return {};
-                }
-            } finally {
-                inFlight--;
-            }
-        });
-
-        return {
-            client: { send } as unknown as CDPSession,
-            calls,
-            maxInFlight: () => maxInFlight,
-            releasedGroup: () => releasedGroup,
-            resolvedGroups: () => resolvedGroups,
-        };
-    }
-
-    it('overlaps its probes instead of running them one at a time', async () => {
-        const { discovery } = buildDiscovery();
-        const fake = fakeClient(200, new Set([15, 42]));
-
-        await discovery.findNodesWithClickListeners(fake.client, 'click');
-
-        // The old implementation awaited each node's probes in turn, so this
-        // would be 1. Anything above 1 proves the round-trips overlap.
-        expect(fake.maxInFlight()).toBeGreaterThan(1);
-    });
-
-    it('returns matching selectors in document order regardless of scheduling', async () => {
-        const { discovery } = buildDiscovery();
-        // Deliberately out of order in the set; the output must not follow it.
-        const fake = fakeClient(60, new Set([65, 12, 40]));
-
-        const result = await discovery.findNodesWithClickListeners(fake.client, 'click');
-
-        expect(result).toEqual(['div[id="n12"]', 'div[id="n40"]', 'div[id="n65"]']);
-    });
-
-    it('only describes nodes that actually carry the listener', async () => {
-        const { discovery } = buildDiscovery();
-        const fake = fakeClient(100, new Set([20, 21]));
-
-        await discovery.findNodesWithClickListeners(fake.client, 'click');
-
-        expect(fake.calls['DOMDebugger.getEventListeners']).toBe(100);
-        expect(fake.calls['DOM.describeNode']).toBe(2);
-    });
-
-    it('releases every remote object it resolved', async () => {
-        const { discovery } = buildDiscovery();
-        const fake = fakeClient(50, new Set([12]));
-
-        await discovery.findNodesWithClickListeners(fake.client, 'click');
-
-        const group = fake.releasedGroup();
-        expect(group).toBeTruthy();
-        // Every resolveNode must have been pinned to the group that was freed,
-        // or the release would leave handles behind in the browser.
-        expect(new Set(fake.resolvedGroups())).toEqual(new Set([group]));
-        expect(fake.resolvedGroups()).toHaveLength(50);
-    });
-
-    it('handles a page with no elements', async () => {
-        const { discovery } = buildDiscovery();
-        const fake = fakeClient(0, new Set());
-
-        await expect(discovery.findNodesWithClickListeners(fake.client, 'click')).resolves.toEqual([]);
-    });
-
-    it('skips nodes whose probe fails rather than abandoning the sweep', async () => {
-        const { discovery } = buildDiscovery();
-        const fake = fakeClient(20, new Set([12, 15]));
-        const realSend = (fake.client as any).send;
-        (fake.client as any).send = jest.fn(async (method: string, params: any = {}) => {
-            if (method === 'DOM.resolveNode' && params.nodeId === 12) {
-                throw new Error('Node with given id does not belong to the document');
-            }
-            return realSend(method, params);
-        });
-
-        const result = await discovery.findNodesWithClickListeners(fake.client, 'click');
-
-        expect(result).toEqual(['div[id="n15"]']);
     });
 });
 

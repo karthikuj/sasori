@@ -286,8 +286,16 @@ Settings for how the crawl behaves.
 - **eventWait**: how long to wait between events, in milliseconds. Required.
 - **maxDuration**: how long the crawl may run, in milliseconds. `0` means run until done. Required.
 - **maxActionRetries**: how many times to retry a failed click before dropping it.
-- **elements**: the elements Sasori clicks, as CSS selectors. Use `[click]` to
-  find elements that have a click handler. Required.
+- **elements**: the elements Sasori clicks, as CSS selectors. Required.
+  `[click]` finds elements that act like links or buttons without being
+  `<a>` or `<button>`: anything listening for a click, `mousedown`,
+  `mouseup`, `pointerdown` or `pointerup`, and anything that looks clickable
+  (an interactive `role`, `tabindex="0"`, or its own `cursor: pointer`), which
+  catches controls whose handler a framework such as React keeps on its root.
+  When a parent handles clicks for its children (event delegation), the
+  children are clicked. Elements the other selectors already cover are left to
+  them. `[event]` with another event name finds elements listening for that
+  event only.
 - **maxChildren**: how many children to crawl from each state. `0` means no limit. Required.
 - **maxDepth**: how deep the crawl may go. `0` means no limit. Required.
 - **includeRegexes**: a URL counts as in scope when it matches one of these.

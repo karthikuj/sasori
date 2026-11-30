@@ -312,7 +312,8 @@ call sites and tests still go through it.
 | Unit | Owns |
 |---|---|
 | `DomStripper` | `stripDOM`, fragment stripping, state hashing, the per-pass strip memo |
-| `ActionDiscovery` | the CDP listener sweep, batched selector snapshots, `getCrawlActions` / `getCrawlInputs` |
+| `ActionDiscovery` | batched selector snapshots, `getCrawlActions` / `getCrawlInputs` |
+| `clickableDiscovery` + `clickableMarker` | `[click]` discovery: one listener query per page, filtering, and the in-page marking pass (SCAN-256) |
 | `ActionReplay` | `performAction`, input filling, pruning selectors that no longer resolve |
 | `ScopeMatcher` | `inContext` and the auth-time include widening |
 | `UrlSink` | the discovered-URL output stream |
@@ -357,11 +358,35 @@ vendored dependency.
   `nodeType` 1 for a `<!DOCTYPE>` directive as well as for real elements, so a
   walk keyed on it deletes the doctype. Key on the `type` discriminator
   (`tag`/`script`/`style`) instead.
-- The `[click]` pseudo-selector in `crawler.elements` triggers
-  `findNodesWithClickListeners`, a CDP sweep over every element on the page. The
-  probes now run through a bounded worker pool rather than strictly sequentially,
-  and results are placed by index so document order survives the concurrency —
-  the inventory is deliberately deterministic and must stay that way.
+- **`[click]` discovery (SCAN-256)** asks the browser once per page, not once
+  per element. The old sweep sent `DOM.resolveNode` + `getEventListeners` for
+  every element: ~1,000-1,600 CDP calls and 150-570 ms per Kirimaru page, 59
+  minutes of a full benchmark crawl. `findClickableNodes`
+  (`src/crawler/clickableDiscovery.ts`):
+  1. `DOMDebugger.getEventListeners` on the document with `depth: -1, pierce:
+     true`: every listener on the page with its `backendNodeId`.
+  2. `selectListenerNodes` keeps activation listeners (`click`, `mousedown`,
+     `mouseup`, `pointerdown`, `pointerup`) and drops the document and
+     **delegation roots**: a node with `DELEGATION_ROOT_MIN_TYPES` (20)+ event
+     types. React registers ~85 on its root and on every portal container
+     (Next.js's route announcer).
+  3. `pushNodesByBackendIdsToFrontend` + one `querySelectorAll` of the other
+     `crawler.elements` drop covered nodes; the rest get a `data-sasori-listener`
+     attribute via `DOM.setAttributeValue` (one call each, ~3 on Kirimaru).
+  4. `markClickables` (`clickableMarker.ts`, runs in the page) drops `html`,
+     `body` and live regions, expands a delegated row (no box, or 2+ clickable
+     children) into its items, adds **lookalikes** (interactive `role`,
+     `tabindex >= 0`, own `cursor: pointer`, not inside a covered element) and
+     marks the result `data-sasori-clickable`. Lookalikes exist because React
+     and similar frameworks keep every handler but `onClick` on their root, so
+     a `mousedown` control has no listener of its own.
+  5. `DomPath.getCssPaths('[data-sasori-clickable]')` gives paths in document
+     order from the elements themselves; `clearMarks` then removes both
+     attributes, always, before the action snapshots read markup. Marks in
+     open shadow roots are cleared in the page, closed ones through CDP.
+  `clickableMarker.ts` is serialised into the page: keep it self-contained.
+  `tests/browser/clickableDiscovery.chrome.test.ts` runs the whole flow in real
+  Chrome over a raw DevTools connection (`realChrome/chromeServer.mjs`).
 
 ## Configuration
 

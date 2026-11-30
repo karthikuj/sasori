@@ -30,6 +30,16 @@ All notable changes to this project will be documented in this file.
   blocks a URL, prints a summary of blocked pages per rule at the end of the
   crawl, and lists them under `robotsBlocked` in the inventory. (SCAN-260)
 
+### Changed
+- `[click]` in `crawler.elements` asks the browser for every listener on the
+  page in one call instead of probing each element: about ten browser calls
+  per page instead of 1,000 or more. It now also finds controls that act on
+  `mousedown`, `mouseup`, `pointerdown` or `pointerup`; controls whose handler
+  a framework keeps on its root, by their role, `tabindex` or pointer cursor;
+  the items of a row whose parent handles their clicks; and elements with no
+  attributes. It no longer returns elements the other selectors already find,
+  or `html`, `body`, live regions and framework root containers. (SCAN-256)
+
 ## [2.0.0] - 2026-11-24
 
 ### Breaking
