@@ -1,4 +1,4 @@
-import { Page, CDPSession } from 'puppeteer';
+import { Page } from 'puppeteer';
 import { createHash } from 'crypto';
 import chalk from 'chalk';
 import type { AttemptTiming } from './actionTimings';
@@ -12,6 +12,7 @@ import CrawlState from './crawlState';
 import CrawlStateManager from './crawlStateManager';
 import DomPath from './domPath';
 import DomStripper from './domStripper';
+import { findClickableNodes } from './clickableDiscovery';
 import { CrawlerSettings } from '../types/crawler';
 
 /**
@@ -50,22 +51,6 @@ export class ActionDiscovery {
     private static readonly BATCH_ACTION_SELECTOR_CHUNK_SIZE = 100;
 
     /**
-     * How many `DOMDebugger.getEventListeners` probes may be in flight on one
-     * CDP session at a time. The protocol multiplexes freely, so the ceiling
-     * exists to bound memory and to avoid starving the crawl's other traffic,
-     * not because the browser requires serialisation.
-     */
-    private static readonly CDP_LISTENER_PROBE_CONCURRENCY = 32;
-
-    /**
-     * Fraction of failed listener probes above which the sweep warns out loud
-     * rather than only under the debug gate. Below it, stale nodes on a live
-     * page are ordinary; above it, action discovery is systematically broken and
-     * the crawl's results are misleading rather than merely incomplete.
-     */
-    private static readonly LISTENER_PROBE_FAILURE_WARN_RATIO = 0.25;
-
-    /**
      * @param config - Crawler settings (elements, depth and child limits).
      * @param stripper - Shared DOM stripper, for action hashing.
      * @param debugLog - Sink for gated diagnostics.
@@ -99,135 +84,6 @@ export class ActionDiscovery {
         }
 
         return (crawlInputs.length !== 0) ? crawlInputs : [];
-    }
-
-    /**
-     * Function to find all nodes with click event listeners
-     * @param client - CDP session client
-     * @param event - Event type to search for
-     * @return Promise resolving to array of CSS selectors
-     */
-    async findNodesWithClickListeners(client: CDPSession, event: string): Promise<string[]> {
-        const { root } = await client.send('DOM.getDocument', { depth: -1 });
-        const { nodeIds } = await client.send('DOM.querySelectorAll', {
-            nodeId: root.nodeId,
-            selector: '*',
-        });
-
-        // Results are placed by index rather than pushed, so the returned order
-        // is document order regardless of which probes finish first. The crawl
-        // inventory is deliberately deterministic; letting scheduling jitter
-        // reorder the discovered selectors would leak nondeterminism into it.
-        const clickListeners: (string | null)[] = new Array(nodeIds.length).fill(null);
-
-        // Every resolved node is pinned in a named object group so a single
-        // `Runtime.releaseObjectGroup` at the end frees all of them. Resolving
-        // thousands of nodes per state and never releasing them leaked remote
-        // object handles in the browser for the lifetime of the crawl.
-        const objectGroup = `sasori-listeners-${Date.now()}`;
-
-        let failures = 0;
-        let lastFailure = '';
-
-        /**
-         * Probes one node for the event listener and records its selector.
-         * @param index - Position of the node in {@link nodeIds}.
-         */
-        const probe = async (index: number): Promise<void> => {
-            const nodeId = nodeIds[index];
-            if (nodeId === undefined) {
-                return;
-            }
-            try {
-                const { object } = await client.send('DOM.resolveNode', { nodeId, objectGroup });
-                const remoteObjectId = object.objectId;
-                if (!remoteObjectId) {
-                    return;
-                }
-
-                const { listeners } = await client.send('DOMDebugger.getEventListeners', { objectId: remoteObjectId });
-                if (!listeners.some((listener) => listener.type === event)) {
-                    return;
-                }
-
-                const { node } = await client.send('DOM.describeNode', { nodeId });
-                if (!node.attributes || node.attributes.length === 0) {
-                    return;
-                }
-
-                const excludedAttrNameChars = ['.'];
-                const excludedAttrValueChars = ['"', '\n'];
-                let cssPath = '';
-                for (let i = 0; i < node.attributes.length; i += 2) {
-                    const attrName = node.attributes[i];
-                    const attrValue = node.attributes[i + 1];
-                    // Continue if the attribute name has an excluded character.
-                    if (attrName && excludedAttrNameChars.some((element) => attrName.includes(element))) {
-                        continue;
-                    }
-                    // Continue if attribute value has some excluded character.
-                    if (attrValue && excludedAttrValueChars.some((element) => attrValue.includes(element))) {
-                        continue;
-                    }
-                    if (attrName && attrValue) {
-                        cssPath += `[${attrName}="${attrValue}"]`;
-                    }
-                }
-
-                if (cssPath && node.localName) {
-                    clickListeners[index] = node.localName + cssPath;
-                }
-            } catch (error) {
-                // A node going away between the querySelectorAll and the probe
-                // is expected on a live page, so a per-node log would be noise.
-                // The *count* is not noise: if CDP starts failing systematically
-                // the sweep finds zero listeners and reports nothing wrong, and
-                // a crawl that discovers no click handlers looks identical to an
-                // application that has none.
-                failures++;
-                lastFailure = errorMessage(error);
-            }
-        };
-
-        // A fixed pool of workers pulling from a shared cursor. The original ran
-        // these probes strictly one after another, so a page with N elements
-        // cost 2N sequential CDP round-trips — on a large DOM that is the single
-        // biggest source of latency in action discovery, and it is latency, not
-        // work: the browser is idle between replies. CDP multiplexes commands on
-        // one session, so overlapping them is just using the transport properly.
-        let cursor = 0;
-        const workerCount = Math.min(ActionDiscovery.CDP_LISTENER_PROBE_CONCURRENCY, nodeIds.length);
-        const workers = Array.from({ length: workerCount }, async () => {
-            for (;;) {
-                const index = cursor++;
-                if (index >= nodeIds.length) {
-                    return;
-                }
-                await probe(index);
-            }
-        });
-        await Promise.all(workers);
-
-        try {
-            await client.send('Runtime.releaseObjectGroup', { objectGroup });
-        } catch (error) {
-            this.debugLog(`releaseObjectGroup failed group=${objectGroup} error=${errorMessage(error)}`);
-        }
-
-        // Reported once, at the end, and only when it was widespread. A handful
-        // of stale nodes is normal; most of the page failing to probe means the
-        // action discovery below is not to be trusted.
-        if (failures > 0) {
-            const ratio = failures / nodeIds.length;
-            const summary = `[INFO] ${event} listener sweep: ${failures}/${nodeIds.length} nodes could not be probed (last: ${lastFailure})`;
-            if (ratio >= ActionDiscovery.LISTENER_PROBE_FAILURE_WARN_RATIO) {
-                console.warn(chalk.yellow(summary));
-            } else {
-                this.debugLog(summary);
-            }
-        }
-
-        return clickListeners.filter((cssPath): cssPath is string => cssPath !== null);
     }
 
     /**
@@ -286,26 +142,20 @@ export class ActionDiscovery {
                 try {
                     await client.send('DOM.enable');
                     await client.send('Runtime.enable');
-                    const allClickListeners = await this.findNodesWithClickListeners(client, event);
-                    let invalidSelectors = 0;
-                    for (const clickListener of allClickListeners) {
-                        try {
-                            allCssPaths.push(...(await domPath.getCssPaths(clickListener)));
-                        } catch (error) {
-                            // The query selector is invalid — the selector is
-                            // built from raw page attributes, so a page can
-                            // produce one Cheerio will not accept. Counted
-                            // rather than logged per occurrence: one bad
-                            // attribute on a repeated component would otherwise
-                            // print thousands of identical lines.
-                            invalidSelectors++;
-                        }
-                    }
-                    if (invalidSelectors > 0) {
+                    // One listener query for the whole page instead of one
+                    // per element, and paths computed from the elements
+                    // themselves (SCAN-256).
+                    const covered = this.config.elements.filter((e) => !/^\[\w+\]$/.test(e));
+                    allCssPaths.push(...await findClickableNodes(page, client, event, covered, (stats) =>
                         this.debugLog(
-                            `getCrawlActions: ${invalidSelectors}/${allClickListeners.length} ${event} selectors were rejected url=${page.url()}`
-                        );
-                    }
+                            `getCrawlActions: [${event}] ${stats.marked} element(s) from ${stats.listenerNodes} listener node(s), ` +
+                            `${stats.covered} covered, ${stats.cdpCalls} CDP calls url=${page.url()}`,
+                        ),
+                    ));
+                } catch (error) {
+                    // A failed probe loses this state's [click] actions, not
+                    // the state: the other selectors still run.
+                    this.debugLog(`getCrawlActions: [${event}] probe failed url=${page.url()} error=${errorMessage(error)}`);
                 } finally {
                     // One session was created per event selector per state and
                     // never detached, so a long crawl accumulated CDP sessions
