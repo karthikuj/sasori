@@ -192,6 +192,11 @@ export interface TimingSummary {
     requests: number;
     /** Frontier actions skipped because a copy of the widget was already clicked. */
     skippedDuplicates: number;
+    /**
+     * Links not clicked because the crawl already had their page (SCAN-258).
+     * Optional so profiles written before it still load.
+     */
+    skippedKnownLinks?: number;
     phases: Record<string, PhaseSummary>;
     replayPlanning?: { calls: number; totalMs: number; maxMs: number; averageMs: number; stateCount: number };
 }
@@ -303,6 +308,7 @@ export class ActionTimings {
     private replayClicks = 0;
     private requests = 0;
     private skippedDuplicates = 0;
+    private skippedKnownLinks = 0;
     private closed = false;
 
     /**
@@ -361,6 +367,11 @@ export class ActionTimings {
     /** Counts a frontier action skipped as a duplicate (no browser work, no line). */
     skippedDuplicate(): void {
         this.skippedDuplicates += 1;
+    }
+
+    /** Counts a link not clicked because its page is known (no browser work, no line). */
+    skippedKnownLink(): void {
+        this.skippedKnownLinks += 1;
     }
 
     /** Finishes an attempt: folds it into the summary and writes its line. */
@@ -425,6 +436,7 @@ export class ActionTimings {
             replayClicks: this.replayClicks,
             requests: this.requests,
             skippedDuplicates: this.skippedDuplicates,
+            skippedKnownLinks: this.skippedKnownLinks,
             phases,
             ...(replayPlanning ? { replayPlanning } : {}),
         };
@@ -474,6 +486,6 @@ export function formatTimingSummary(s: TimingSummary): string[] {
         `  settle: ${Object.entries(s.settleReasons).sort().map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}` +
         (settled > 0 ? ` (cap hit on ${pct((s.settleReasons.cap ?? 0) / settled)})` : ''),
     );
-    lines.push(`  outcomes: ${Object.entries(s.outcomes).sort().map(([k, v]) => `${k} ${v}`).join(', ')}; skipped duplicates ${s.skippedDuplicates}`);
+    lines.push(`  outcomes: ${Object.entries(s.outcomes).sort().map(([k, v]) => `${k} ${v}`).join(', ')}; skipped duplicates ${s.skippedDuplicates}, known links not clicked ${s.skippedKnownLinks ?? 0}`);
     return lines;
 }

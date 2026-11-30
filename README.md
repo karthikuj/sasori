@@ -293,6 +293,18 @@ Settings for how the crawl behaves.
 - **includeRegexes**: a URL counts as in scope when it matches one of these.
 - **excludeRegexes**: a URL is dropped when it matches one of these, even if it was included.
 - **debugNetwork**: log extra network detail while crawling.
+- **skipKnownLinks**: don't click a plain link to a page Sasori already
+  reached by loading that URL in full. The link is recorded in the crawl graph
+  as a revisit of that page (`skipped: true`) instead. Default `true`.
+  Sasori works out where a link goes the way the browser does, so `<base href>`
+  and relative paths are handled. It always clicks links that might do
+  something else: ones with a `#` in the URL, a new-window `target` (its own
+  or from `<base target>`), `download`, an inline `onclick`, a `role` other
+  than `link`, or a menu or toggle attribute (`aria-haspopup`,
+  `aria-expanded`, `aria-controls`, `data-toggle`, `data-bs-toggle`). A page
+  only counts as known if it was loaded in full, and after a re-login Sasori
+  forgets them all. Turn this off for a site whose links run script that does
+  something other than navigate.
 - **extraSeeds**: more URLs to start crawling from, as well as `entryPoint`.
   Each one starts its own crawl tree. Trees that reach the same page merge.
   Sasori skips seeds that are out of scope.
@@ -402,6 +414,7 @@ size. Leave this section out to log to the screen only.
     },
     "includeRegexes": ["https?://demo.testfire.net(?:/.*|)"],
     "excludeRegexes": [".*logout.*"],
+    "skipKnownLinks": true,
     "extraSeeds": [],
     "sitemap": {
       "enabled": false,

@@ -316,10 +316,20 @@ call sites and tests still go through it.
 | `ActionReplay` | `performAction`, input filling, pruning selectors that no longer resolve |
 | `ScopeMatcher` | `inContext` and the auth-time include widening |
 | `UrlSink` | the discovered-URL output stream |
+| `knownLinks` + `actionSnapshot` | which links may be skipped because their page is known, and the in-page snapshot that reads each link's browser-resolved `href` (SCAN-258) |
 | `seedDiscovery` | robots.txt / sitemap parsing, RFC 9309 rule matching, capped seed collection behind an injected fetcher (SCAN-229) |
 | `PauseGate` | stopping a session's workers between actions, and resuming them (SCAN-236) |
 
 Outside `src/crawler/`: `BrowserSession` (`src/browser/`) owns one Chrome, its windows, pop-up closing and profile cleanup; `sessionCheck` and `directRequest` (`src/auth/`) hold the session-check rules and the credential-less request.
+
+### Skipping links to known pages (SCAN-258)
+
+A plain link to a page the crawl already reached by a **full load of that URL** is recorded as a revisit without clicking (`crawler.skipKnownLinks`, default on). It relies on the assumption replay already makes: loading a `link`-arrival state's URL reproduces that state.
+
+- **The browser resolves the URL.** `snapshotActionNodes` (`actionSnapshot.ts`) reads the `<a>` element's `href` *property* in the snapshot evaluate discovery already makes, so `<base href>`, relative and `..` paths, whitespace and encoding resolve exactly as a click would. It also reads the effective `target`, including the first `<base target>`. Keep that function self-contained (it is serialised into the page) and do not reimplement URL resolution in Node. `tests/browser/anchorSnapshot.chrome.test.ts` runs it in real headless Chrome through `tests/browser/realChrome/runInChrome.mjs`, because Jest stubs Puppeteer. Set `SASORI_SKIP_REAL_BROWSER=1` where no Chrome exists.
+- **`skippableLinkDestination`** (`knownLinks.ts`) refuses anything a click might not simply load: any `#`, non-http(s), a new-window target, `download`, an inline `onclick` attribute, a `role` other than `link`, and menu or toggle markers. It cannot see script-added handlers: React sets a no-op `onclick` *property* on every element with `onClick`, so the listener scan would mark every Next.js link. Links are judged on markup and URL, and the switch is the escape hatch.
+- **Known pages** are `CrawlStateManager.linkStateByUrl`: every `link`-arrival state (unless its URL has a fragment), plus a seed's requested URL when it redirected or merged. First state wins. `restartSession` calls `forgetLinkStates()`, since a page may show something else after a re-login.
+- **The decision** is in `crawlOneAction`, after the duplicate check: in scope (checked then, not at discovery), known, switch on → `removeCrawlActionFromState(..., 'known-link', target)`. The window does not move. The widget signature is **not** spent: other copies may resolve elsewhere (a relative `href`), and each is judged on its own URL. The crawl-graph edge is `revisited` with `skipped: true` and `to` set; the timing summary counts `skippedKnownLinks`.
 
 ### Do not modify `domPath.ts`
 

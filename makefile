@@ -165,7 +165,10 @@ format: lint ## Alias: eslint with fix (project uses eslint for TS)
 ##@ Tests
 # ═════════════════════════════════════════════════════════════
 
-test: check-tools ## Run Jest test suite
+# tests/browser/anchorSnapshot.chrome.test.ts launches real headless Chrome
+# (link URL resolution, SCAN-258). Set SASORI_SKIP_REAL_BROWSER=1 where there
+# is no Chrome.
+test: check-tools ## Run Jest test suite (SASORI_SKIP_REAL_BROWSER=1 skips the real-Chrome test)
 	@$(NPM) test
 
 test-watch: check-tools ## Jest watch mode

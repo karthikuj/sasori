@@ -90,6 +90,7 @@ describe('config schema drift (SCAN-89)', () => {
             'crawler.debugNetwork',
             'crawler.outputFile',
             'crawler.inventoryFile',
+            'crawler.skipKnownLinks',
             'browser.tls.allowInsecureFallback',
             'browser.tls.extraCaCerts',
         ]) {

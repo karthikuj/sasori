@@ -77,7 +77,7 @@ export type CrawlGraphEdgeStatus =
  * above; `unresolved` is the default because the replay failure paths are the
  * ones that do not know any better reason.
  */
-export type PruneReason = 'unresolved' | 'revisited' | 'out-of-scope' | 'duplicate';
+export type PruneReason = 'unresolved' | 'revisited' | 'out-of-scope' | 'duplicate' | 'known-link';
 
 export interface CrawlGraphEdge {
     from: string;
@@ -88,6 +88,12 @@ export interface CrawlGraphEdge {
     cssPath: string;
     actionHash: string;
     status: CrawlGraphEdgeStatus;
+    /**
+     * A `revisited` link the crawl did not click, because it already had the
+     * page the link leads to from a full load (SCAN-258). `to` names that page.
+     * Absent on every other edge, so older graphs are unchanged.
+     */
+    skipped?: true;
 }
 
 export interface CrawlGraph {

@@ -152,6 +152,8 @@ const crawlerModel: Joi.ObjectSchema<CrawlerSettings> = Joi.object({
     inventoryFile: Joi.string().optional(),
     crawlGraphFile: Joi.string().optional(),
     recordCrawlGraph: Joi.boolean().optional(),
+    // SCAN-258. Declared in both Joi layers; schemaDrift.test.ts enforces it.
+    skipKnownLinks: Joi.boolean().optional(),
     maxCrawlGraphEdges: Joi.number().integer().min(0).optional(),
     // SCAN-229. Declared in both Joi layers; schemaDrift.test.ts enforces it.
     extraSeeds: Joi.array().items(Joi.string().uri({ scheme: ['http', 'https'] })).max(1000).optional(),

@@ -318,7 +318,8 @@ class Crawler {
             this.crawlerConfig,
             (page: Page) => this.getPageHash(page),
             (url: string) => this.recordDiscoveredUrl(url),
-            (crawlAction: CrawlAction, reason: PruneReason) => this.graphRecorder?.recordPruned(crawlAction, reason),
+            (crawlAction: CrawlAction, reason: PruneReason, target?: CrawlState) =>
+                this.graphRecorder?.recordPruned(crawlAction, reason, target),
         );
         this.graphRecorder = this.recordsCrawlGraph()
             ? new CrawlGraphRecorder(this.crawlerConfig.maxCrawlGraphEdges ?? DEFAULT_MAX_CRAWL_GRAPH_EDGES)
@@ -562,13 +563,18 @@ class Crawler {
      * @param crawlManager - Crawl state manager instance
      * @param crawlAction - The action to remove
      */
-    removeCrawlActionFromState(crawlManager: CrawlStateManager, crawlAction: CrawlAction, reason: PruneReason = 'unresolved'): void {
+    removeCrawlActionFromState(
+        crawlManager: CrawlStateManager,
+        crawlAction: CrawlAction,
+        reason: PruneReason = 'unresolved',
+        target?: CrawlState,
+    ): void {
         // The graph recorder's prune hook lives inside ActionReplay's own
         // removeCrawlActionFromState — every prune, crawler- or replay-initiated,
         // funnels through it — so nothing to record here (SCAN-197). The reason
         // travels with it so the artifact can separate a healthy revisit from a
         // failed resolution (SCAN-198).
-        this.replay.removeCrawlActionFromState(crawlManager, crawlAction, reason);
+        this.replay.removeCrawlActionFromState(crawlManager, crawlAction, reason, target);
     }
 
     /**
@@ -720,6 +726,16 @@ class Crawler {
             return currentState;
         }
 
+        // A plain link to a page the crawl already loaded in full is a revisit
+        // it can record without clicking (SCAN-258): no click, no settle wait,
+        // and the window stays on its page, so the next action needs no replay.
+        const known = this.knownLinkTarget(crawlManager, currentAction);
+        if (known) {
+            this.removeCrawlActionFromState(crawlManager, currentAction, 'known-link', known);
+            this.timings?.skippedKnownLink();
+            return currentState;
+        }
+
         const timing = this.timings?.begin(page, {
             element: currentAction.element,
             cssPath: currentAction.cssPath,
@@ -734,6 +750,26 @@ class Crawler {
         } finally {
             this.timings?.end(timing);
         }
+    }
+
+    /**
+     * The page a plain link leads to, when the crawl already has it from a full
+     * load of that URL and `crawler.skipKnownLinks` is on; otherwise null, and
+     * the link is clicked. The link's destination was worked out at discovery
+     * (`knownLinks.ts`), and only links that can do nothing but load it have one.
+     */
+    private knownLinkTarget(crawlManager: CrawlStateManager, action: CrawlAction): CrawlState | null {
+        const destination = action.linkDestination;
+        if (destination === null || this.crawlerConfig.skipKnownLinks === false) {
+            return null;
+        }
+        // Scope is checked here, not at discovery: the scope can widen while a
+        // login runs, and an out-of-scope link must be clicked and refused as
+        // today, never recorded as a revisit.
+        if (!this.inContext(destination)) {
+            return null;
+        }
+        return crawlManager.getLinkState(destination);
     }
 
     /**
@@ -1436,6 +1472,9 @@ class Crawler {
                         worker.page = null;
                     }
                     await this.startSession(session);
+                    // Pages loaded before the re-login may show something else
+                    // now, so none of them may stand in for a click (SCAN-258).
+                    this.crawlManager?.forgetLinkStates();
                     if (hadCheck && this.checksSession() && !session.check) {
                         throw new Error('no request depends on the login after logging in again; the login did not work');
                     }
@@ -1819,13 +1858,19 @@ class Crawler {
                 return null;
             }
             const stateHash = await this.getPageHash(page);
-            if (crawlManager.getStateByHash(stateHash)) {
+            const existing = crawlManager.getStateByHash(stateHash);
+            if (existing) {
                 // Two seeds rendering one DOM (both redirecting to a login page,
-                // say) are one state; a second root would crawl it twice.
+                // say) are one state; a second root would crawl it twice. Loading
+                // this URL still lands there, so a link to it is known (SCAN-258).
+                crawlManager.registerLinkUrl(url, existing);
                 this.debugLog(`seed ${url} matches a known state; merged`);
                 return null;
             }
             const state = await this.getNewCrawlState(page, 0, stateHash, crawlManager, 'link');
+            // The state is indexed under the URL it landed on; after a redirect
+            // the requested URL leads there too.
+            crawlManager.registerLinkUrl(url, state);
             crawlManager.addRootState(state);
             this.graphRecorder?.markRoot(state.stateId);
             return state;

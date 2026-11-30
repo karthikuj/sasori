@@ -57,6 +57,7 @@ export function summaryRows(summaries: TimingSummary[]): { rows: Row[]; format: 
     add('failed', 'pct', (s) => ((s.outcomes.failed ?? 0) + (s.outcomes['replay-failed'] ?? 0)) / attempts(s));
     add('requests per attempt', 'n', (s) => s.requests / attempts(s));
     add('skipped duplicates', 'n', (s) => s.skippedDuplicates);
+    add('known links not clicked', 'n', (s) => s.skippedKnownLinks ?? 0);
     return { rows, format };
 }
 
