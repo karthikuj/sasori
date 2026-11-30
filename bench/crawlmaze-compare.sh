@@ -61,4 +61,12 @@ if (failed) {
 } else {
     console.log("  PASS: faster, and coverage held or improved.");
 }
-' "${OUT}" "${BEFORE}" "${AFTER}"
+' "${OUT}" "${BEFORE}" "${AFTER}" || STATUS=$?
+
+# Where the time went, when both runs kept a timing profile (SCAN-257).
+if [ -f "${OUT}/${BEFORE}.timings.jsonl" ] && [ -f "${OUT}/${AFTER}.timings.jsonl" ] && [ -f "${ROOT}/dist/bench/timings-summary.js" ]; then
+    echo ""
+    node "${ROOT}/dist/bench/timings-summary.js" "${OUT}/${BEFORE}.timings.jsonl" "${OUT}/${AFTER}.timings.jsonl"
+fi
+
+exit "${STATUS:-0}"

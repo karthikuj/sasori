@@ -26,6 +26,8 @@ CONFIG="${BENCH_CONFIG:-${ROOT}/bench/crawlmaze.config.json}"
 INVENTORY="${OUT}/${LABEL}.json"
 URLS="${OUT}/${LABEL}.urls"
 LOG="${OUT}/${LABEL}.log"
+# Every benchmark run keeps its per-action profile (SCAN-257).
+TIMINGS="${OUT}/${LABEL}.timings.jsonl"
 
 if [ ! -f "${ROOT}/dist/bin/index.js" ]; then
     echo "dist/ is missing — run 'make build' first." >&2
@@ -38,7 +40,8 @@ START=$(date +%s%3N)
 node "${ROOT}/dist/bin/index.js" start \
     --config "${CONFIG}" \
     --output "${URLS}" \
-    --inventory "${INVENTORY}" >"${LOG}" 2>&1
+    --inventory "${INVENTORY}" \
+    --timings "${TIMINGS}" >"${LOG}" 2>&1
 END=$(date +%s%3N)
 
 ELAPSED_MS=$(( END - START ))

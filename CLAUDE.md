@@ -26,7 +26,12 @@ make bench-crawlmaze LABEL=before # timed crawl of security-crawl-maze.app
 make bench-crawlmaze-after        # crawl again, then diff against `before`
 make bench-crawlmaze LABEL=sitemap BENCH_CONFIG=bench/crawlmaze.sitemap.config.json
                                   # same crawl with robots.txt/sitemap seeding on
+make run-profile CONFIG=... TIMINGS=out.jsonl   # any crawl, with the per-action timing profile
+make timings-summary BEFORE=a.jsonl AFTER=b.jsonl  # compare two profiles (Markdown table)
 ```
+
+Every `bench-crawlmaze` run writes `bench/results/<label>.timings.jsonl`, and
+`crawlmaze-compare.sh` prints the timing table under its coverage check.
 
 `make bench-stripdom` is the one to reach for when changing DOM stripping: it is
 deterministic and takes seconds, whereas end-to-end crawl time is dominated by
@@ -256,6 +261,34 @@ diagnostic artifact must never turn a completed crawl into a failed one.
 - CLI: `--crawl-graph <path>` (alias `-g`). Make: `make run-crawl CRAWL_GRAPH=…`.
 - Like every config key it is declared in **both** Joi layers (`configModel.ts`
   and `configSchema.ts`); `schemaDrift.test.ts` enforces that.
+
+### The timing profile (SCAN-257)
+
+`--timings <file>` (CLI only) writes one JSON line per attempted action, then a
+summary line: replay (page loads, clicks, baseline URL), fill, click, settle
+(and what ended it: `dom-quiet` / `network-idle` / `cap` / `navigated`), hash,
+and discovery split into `listenerProbeMs` (the `[click]` probe),
+`selectorMs`, `snapshotMs`, `stripMs` and `inputsMs`. It is a profiling tool,
+and three rules keep it that way:
+
+- **Not a config key.** It reaches `Crawler` as a constructor run option
+  (`CrawlerRunOptions.timingsFile`), which only `bin/index.ts` passes, so an
+  API scan request cannot turn it on or make the server write a file. Do not
+  add it to the Joi layers.
+- **Free when off.** No `ActionTimings` exists; every call site is
+  `timing?.…` / `this.timings?.…`, which skips its arguments too. When on, it
+  costs about 5 µs per action, adds no requests or page evaluations, and only
+  listens passively (`request`, `domcontentloaded`, `framenavigated`).
+- **Never in the inventory or crawl graph**, which must stay byte-identical
+  across identical runs.
+
+`src/crawler/actionTimings.ts` holds it: `AttemptTiming` is one attempt's
+stopwatch (`lap` charges time since the last lap to a phase, so phases add up
+to the total), `ActionTimings` streams lines to disk and keeps percentiles in
+fixed-size log histograms, so memory does not grow with the crawl.
+`ActionReplay.performAction` and `ActionDiscovery.getCrawlActions` take the
+stopwatch as an optional last argument. `bench/timings-summary.ts` renders one
+or two profiles as a Markdown table.
 
 ### Browser launch and MITM TLS
 

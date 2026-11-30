@@ -1,6 +1,8 @@
 import { Page, CDPSession } from 'puppeteer';
 import { createHash } from 'crypto';
 import chalk from 'chalk';
+import type { AttemptTiming } from './actionTimings';
+import { performance } from 'perf_hooks';
 
 import CrawlAction from './crawlAction';
 import CrawlInput from './crawlInput';
@@ -302,7 +304,8 @@ export class ActionDiscovery {
         page: Page,
         currentState: CrawlState,
         crawlManager: CrawlStateManager,
-        onDedup?: (element: string, cssPath: string, actionHash: string) => void
+        onDedup?: (element: string, cssPath: string, actionHash: string) => void,
+        timing?: AttemptTiming | null,
     ): Promise<CrawlAction[]> {
         const domPath = new DomPath(page);
         const crawlActions: CrawlAction[] = [];
@@ -317,6 +320,7 @@ export class ActionDiscovery {
 
         for (const element of this.config.elements) {
             // Check if the selector is for an event (like [click]) or element.
+            const partStart = timing ? performance.now() : 0;
             if (/^\[\w+\]$/.test(element)) {
                 const event = element.slice(1, -1);
                 // Enable the Debugger
@@ -350,15 +354,20 @@ export class ActionDiscovery {
                     // against the same target until the browser was closed.
                     await client.detach().catch(() => undefined);
                 }
+                timing?.add('listenerProbeMs', performance.now() - partStart);
             } else {
                 allCssPaths.push(...(await domPath.getCssPaths(element)));
+                timing?.add('selectorMs', performance.now() - partStart);
             }
         }
 
         // Create Set once after collecting all paths
         cssPaths = new Set(allCssPaths);
         const pathList = Array.from(cssPaths);
+        const snapshotStart = timing ? performance.now() : 0;
         const snapshots = await this.batchFetchActionNodeSnapshots(page, pathList);
+        const stripStart = timing ? performance.now() : 0;
+        timing?.add('snapshotMs', stripStart - snapshotStart);
 
         // Each snapshot is stripped three times — the node, and both of its
         // element siblings — so consecutive actions in a list or table strip the
@@ -409,6 +418,7 @@ export class ActionDiscovery {
             }
         }
 
+        timing?.add('stripMs', performance.now() - stripStart);
         return (crawlActions.length !== 0) ? (this.config.maxChildren ? crawlActions.slice(0, this.config.maxChildren).reverse() : crawlActions.reverse()) : [];
     }
 
